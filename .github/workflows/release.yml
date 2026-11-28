@@ -55,7 +55,9 @@ jobs:
         run: |
           Push-Location src-tauri
           cargo tauri build --target x86_64-pc-windows-msvc --no-bundle
+          $tauriExit = $LASTEXITCODE
           Pop-Location
+          if ($tauriExit -ne 0) { throw "TermiNote desktop build failed." }
           cargo build --locked --release -p terminote-core --bin terminote-cli --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "TermiNote console build failed." }
 
