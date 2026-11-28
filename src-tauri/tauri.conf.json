@@ -4,9 +4,9 @@
   "version": "0.8.4",
   "identifier": "com.seanshaffer.terminote",
   "build": {
-    "beforeDevCommand": "dx serve --platform web --addr 127.0.0.1:8080",
+    "beforeDevCommand": "dx serve --package terminote-ui --platform web --addr 127.0.0.1:8080",
     "devUrl": "http://127.0.0.1:8080",
-    "beforeBuildCommand": "dx build --platform web --release",
+    "beforeBuildCommand": "dx build --package terminote-ui --platform web --release",
     "frontendDist": "../target/dx/terminote-ui/release/web/public"
   },
   "app": {

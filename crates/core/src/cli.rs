@@ -36,6 +36,28 @@ pub fn is_cli_args(args: &[String]) -> bool {
     })
 }
 
+/// Resolve the notebook exactly as the desktop app does and hold the shared
+/// lock while running commands that open or change it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_cli_from_executable(args: &[String], executable: &Path) -> i32 {
+    let environment = std::env::vars().collect::<HashMap<_, _>>();
+    let data_dir = crate::resolve_data_dir(&environment, executable);
+    if args.is_empty() || matches!(
+        args.first().map(String::as_str),
+        Some("help" | "--help" | "-h" | "version" | "--version" | "-V")
+    ) {
+        return run_cli(args, &data_dir);
+    }
+    if !is_cli_args(args) {
+        return usage(&mut io::stderr(), "Unknown command. Run: terminote-cli help");
+    }
+    let _lock = match crate::acquire_data_lock(&data_dir) {
+        Ok(lock) => lock,
+        Err(error) => return fail(&mut io::stderr(), error.to_string()),
+    };
+    run_cli(args, &data_dir)
+}
+
 pub fn run_cli(args: &[String], data_dir: &Path) -> i32 {
     run_cli_with(args, data_dir, &mut io::stdout(), &mut io::stderr())
 }
@@ -555,6 +577,7 @@ fn help_text() -> &'static str {
      Trash: trash, restore, delete-forever, empty-trash, delete-all --yes\n\
      Files: export FILE, import FILE, add-file FILE, backup FOLDER, restore-backup FOLDER --yes\n\
      Other: stats, version, help\n\
+     JSON output: list, search, show, tags, trash, stats (add --json).\n\
      Sort names: modifiedDesc, titleAsc, createdDesc, manual."
 }
 
