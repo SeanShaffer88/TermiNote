@@ -4,6 +4,10 @@ All notable changes to TermiNote are recorded here.
 
 ## Unreleased
 
+## 0.8.5 - 2026-11-28
+
+- Use TermiNote from the command line without opening the app. Local tools can list, search, and read notes in a format they can use.
+
 ## 0.8.4 — 2026-11-19
 
 - Restore minimized windows with one tray click, and make tray Quit exit reliably after pending edits get time to flush.
