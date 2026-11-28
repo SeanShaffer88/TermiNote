@@ -21,8 +21,8 @@ The app uses the existing near-black, scanline, white-text, red-accent theme. Ru
 
 Use Windows 11 x64. Download either asset from the [latest release](https://github.com/SeanShaffer88/TermiNote/releases/latest):
 
-- `TermiNote-Setup-x64.exe` — per-user installer.
-- `TermiNote-Portable-x64.zip` — unzip and run `TermiNote.exe`; `portable.txt` keeps data beside the program.
+- `TermiNote-Setup-x64.exe` - per-user installer.
+- `TermiNote-Portable-x64.zip` - unzip and run `TermiNote.exe`; `portable.txt` keeps data beside the program.
 
 The installer is currently unsigned, so Windows SmartScreen may ask for confirmation.
 
@@ -65,11 +65,29 @@ export, import, add-file, backup, restore-backup, stats
 
 Destructive commands require explicit confirmation flags where appropriate.
 
+### Use from a script or local AI
+
+Use `terminote-cli.exe` alongside `TermiNote.exe` in new Setup and Portable builds.
+When building from source, build the console-only executable with `cargo build --locked -p terminote-core --bin terminote-cli --release`.
+Run `target/release/terminote-cli.exe` directly to capture output without starting the desktop app.
+Use `--json` with `list`, `search`, `show`, `tags`, `trash`, or `stats`.
+
+```powershell
+$env:TERMINOTE_DATA = 'C:\path\to\your\notebook'
+.\target\release\terminote-cli.exe search "meeting notes" --json
+```
+
+Give `TERMINOTE_DATA` an explicit notebook folder when using a portable notebook
+or testing against a separate copy. The CLI and desktop app share a lock. If
+the desktop app has the notebook open, quit it from the tray before running
+commands against that notebook. Choosing a data folder lets the CLI read or
+change its notes; give local AI access only to a notebook you intend to share.
+
 ## Source layout
 
-- `crates/core` — note model, Markdown files, migration, backups, recovery, and CLI operations.
-- `ui` — Rust/Dioxus interface and theme styles.
-- `src-tauri` — Tauri commands, Windows tray/window lifecycle, single-instance behavior, and updater.
-- `.github/workflows` — Linux/core and Windows x64 CI plus tagged releases.
+- `crates/core` - note model, Markdown files, migration, backups, recovery, and CLI operations.
+- `ui` - Rust/Dioxus interface and theme styles.
+- `src-tauri` - Tauri commands, Windows tray/window lifecycle, single-instance behavior, and updater.
+- `.github/workflows` - Linux/core and Windows x64 CI plus tagged releases.
 
 TermiNote is licensed under MIT. See [LICENSE](LICENSE).

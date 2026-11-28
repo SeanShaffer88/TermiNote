@@ -72,6 +72,8 @@ jobs:
           Push-Location src-tauri
           cargo tauri build --target x86_64-pc-windows-msvc --no-bundle
           Pop-Location
+          cargo build --locked --release -p terminote-core --bin terminote-cli --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "TermiNote console build failed." }
 
       - name: Test Windows updater safeguards
         shell: pwsh
@@ -85,18 +87,22 @@ jobs:
         run: |
           $target = "target/x86_64-pc-windows-msvc/release"
           $exe = Join-Path $target "terminote.exe"
+          $cli = Join-Path $target "terminote-cli.exe"
+          if (-not (Test-Path $cli)) { throw "TermiNote console executable was not produced: $cli" }
           if (-not (Test-Path $exe)) { throw "Tauri executable was not produced: $exe" }
 
           $payload = "installer/payload"
           if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $payload | Out-Null
           Copy-Item $exe "$payload/TermiNote.exe"
+          Copy-Item $cli "$payload/terminote-cli.exe"
           Copy-Item LICENSE "$payload/"
 
           $portable = "portable"
           if (Test-Path $portable) { Remove-Item $portable -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $portable | Out-Null
           Copy-Item $exe "$portable/TermiNote.exe"
+          Copy-Item $cli "$portable/terminote-cli.exe"
           Copy-Item LICENSE, PORTABLE.txt "$portable/"
           New-Item -ItemType File -Force -Path "$portable/portable.txt" | Out-Null
           $loader = Get-ChildItem "$target" -Filter "WebView2Loader.dll" -Recurse | Select-Object -First 1
@@ -112,6 +118,12 @@ jobs:
           if (-not (Test-Path "TermiNote-Setup-x64.exe")) { throw "Inno Setup installer was not produced" }
 
           Compress-Archive -Path portable/* -DestinationPath "TermiNote-Portable-x64.zip" -Force
+          $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $PWD "TermiNote-Portable-x64.zip"))
+          try {
+            if (-not $zip.GetEntry("terminote-cli.exe")) { throw "Portable archive is missing the console executable." }
+          } finally {
+            $zip.Dispose()
+          }
 
       - name: Test Windows tray restore and Quit
         shell: pwsh
@@ -123,6 +135,12 @@ jobs:
             if ($setup.ExitCode -ne 0) { throw "Installer exited with code $($setup.ExitCode)." }
             $exe = Join-Path $installDir "TermiNote.exe"
             if (-not (Test-Path $exe)) { throw "Installed TermiNote.exe was not found." }
+            $cli = Join-Path $installDir "terminote-cli.exe"
+            if (-not (Test-Path $cli)) { throw "Installed TermiNote console executable was not found." }
+            $version = & $cli --version
+            if ($LASTEXITCODE -ne 0 -or $version -notmatch '^TermiNote \d+\.\d+\.\d+$') {
+              throw "Installed TermiNote console executable did not report its version."
+            }
             & .github/scripts/windows-tray-smoke.ps1 -ExePath $exe
           } finally {
             $uninstaller = Join-Path $installDir "unins000.exe"
