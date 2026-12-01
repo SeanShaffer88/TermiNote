@@ -47,7 +47,7 @@ Push-Location src-tauri
 cargo tauri build --target x86_64-pc-windows-msvc --no-bundle
 cargo test --locked -p terminote --lib
 Pop-Location
-ISCC.exe /DAppVersion=0.8.6 installer\TermiNote.iss
+ISCC.exe /DAppVersion=0.8.7 installer\TermiNote.iss
 ```
 
 The release workflow publishes an Inno Setup installer and a separate portable ZIP. CI checks the core, WebAssembly UI, Windows build, updater safeguards, and packaging; the hosted Windows job installs the build and tests tray restore and Quit. See [QUALITY.md](QUALITY.md) for the verification boundary.

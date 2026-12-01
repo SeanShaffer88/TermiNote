@@ -4,6 +4,8 @@ All notable changes to TermiNote are recorded here.
 
 ## Unreleased
 
+## 0.8.7 - 2026-12-01
+
 - Keep TermiNote open when unsaved edits cannot be preserved during Quit, update, or backup restore.
 - Report invalid settings and failed update checks instead of silently treating them as success.
 - Add headless tests for pending recovery-draft persistence.
