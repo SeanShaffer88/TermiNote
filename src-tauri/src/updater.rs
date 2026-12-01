@@ -26,11 +26,11 @@ struct Asset {
     digest: Option<String>,
 }
 
-pub async fn download_update(data_dir: &Path) -> Option<std::path::PathBuf> {
-    check_and_download(data_dir).await.ok()
+pub async fn download_update(data_dir: &Path) -> Result<Option<std::path::PathBuf>, String> {
+    check_and_download(data_dir).await
 }
 
-async fn check_and_download(data_dir: &Path) -> Result<std::path::PathBuf, String> {
+async fn check_and_download(data_dir: &Path) -> Result<Option<std::path::PathBuf>, String> {
     let api = Client::builder()
         .timeout(Duration::from_secs(20))
         .redirect(Policy::none())
@@ -47,7 +47,7 @@ async fn check_and_download(data_dir: &Path) -> Result<std::path::PathBuf, Strin
     }
     let release: Release = response.json().await.map_err(|error| error.to_string())?;
     if !is_update_available(&release.tag_name, env!("CARGO_PKG_VERSION")) {
-        return Err("No newer release.".into());
+        return Ok(None);
     }
     let asset = release
         .assets
@@ -129,7 +129,7 @@ async fn check_and_download(data_dir: &Path) -> Result<std::path::PathBuf, Strin
         fs::remove_file(&destination).map_err(|error| error.to_string())?;
     }
     fs::rename(&partial, &destination).map_err(|error| error.to_string())?;
-    Ok(destination)
+    Ok(Some(destination))
 }
 
 fn version_parts(value: &str) -> Vec<u32> {

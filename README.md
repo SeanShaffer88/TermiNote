@@ -41,6 +41,7 @@ Install Rust for the MSVC target, the Dioxus CLI (`dx`), the Tauri CLI (`cargo-t
 
 ```powershell
 cargo test --locked -p terminote-core
+cargo test --locked -p terminote-ui
 cargo check --locked -p terminote-ui --target wasm32-unknown-unknown
 Push-Location src-tauri
 cargo tauri build --target x86_64-pc-windows-msvc --no-bundle

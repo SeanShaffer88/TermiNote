@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
+    fmt,
     io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -93,12 +94,39 @@ impl Default for AppSettings {
     }
 }
 
+#[derive(Debug)]
+pub enum SettingsLoadError {
+    Read(io::Error),
+    InvalidJson(serde_json::Error),
+}
+
+impl fmt::Display for SettingsLoadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(error) => write!(formatter, "could not read settings: {error}"),
+            Self::InvalidJson(error) => write!(formatter, "settings file is invalid: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for SettingsLoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read(error) => Some(error),
+            Self::InvalidJson(error) => Some(error),
+        }
+    }
+}
+
 impl AppSettings {
-    pub fn load(data_dir: &Path) -> Self {
-        fs::read(data_dir.join("settings.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    pub fn load(data_dir: &Path) -> Result<Self, SettingsLoadError> {
+        let path = data_dir.join("settings.json");
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(SettingsLoadError::Read(error)),
+        };
+        serde_json::from_slice(&bytes).map_err(SettingsLoadError::InvalidJson)
     }
 
     pub fn save(&self, data_dir: &Path) -> io::Result<()> {
@@ -1402,7 +1430,7 @@ mod tests {
             r#"{"sort":"titleAsc","textSize":18,"minimize_to_tray":false,"close_action":"quit","auto_update":false,"window_placement":{"left":12,"top":34,"width":900,"height":700,"maximized":true}}"#,
         )
         .unwrap();
-        let settings = AppSettings::load(temp.path());
+        let settings = AppSettings::load(temp.path()).unwrap();
         assert_eq!(settings.sort, SortMode::TitleAsc);
         assert_eq!(settings.text_size, 18.0);
         assert!(!settings.minimize_to_tray);
@@ -1415,6 +1443,25 @@ mod tests {
             serde_json::from_slice(&fs::read(temp.path().join("settings.json")).unwrap()).unwrap();
         assert_eq!(saved["sort"], "titleAsc");
         assert_eq!(saved["textSize"], 18.0);
+    }
+
+    #[test]
+    fn missing_settings_use_defaults_but_invalid_settings_are_reported_and_preserved() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            AppSettings::load(temp.path()).unwrap().text_size,
+            AppSettings::default().text_size
+        );
+
+        let path = temp.path().join("settings.json");
+        let invalid = b"{ not valid json";
+        fs::write(&path, invalid).unwrap();
+
+        assert!(matches!(
+            AppSettings::load(temp.path()),
+            Err(SettingsLoadError::InvalidJson(_))
+        ));
+        assert_eq!(fs::read(path).unwrap(), invalid);
     }
 
     #[test]
@@ -1437,7 +1484,7 @@ mod tests {
         let restored = NoteStore::open(&data).unwrap();
         assert_eq!(restored.notes.len(), 1);
         assert_eq!(restored.notes[0].title, "Before backup");
-        assert_eq!(AppSettings::load(&data).text_size, 19.0);
+        assert_eq!(AppSettings::load(&data).unwrap().text_size, 19.0);
         assert!(
             fs::read_dir(data.join("backups"))
                 .unwrap()

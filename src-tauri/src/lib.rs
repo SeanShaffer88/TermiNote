@@ -22,10 +22,36 @@ mod updater;
 struct AppState {
     store: Mutex<NoteStore>,
     settings: Mutex<AppSettings>,
+    settings_warning: Mutex<Option<String>>,
     data_dir: PathBuf,
     ui_ready: AtomicBool,
     instance_lock: Mutex<Option<File>>,
     update_path: Mutex<Option<PathBuf>>,
+}
+
+#[derive(serde::Serialize)]
+struct SettingsSnapshot {
+    settings: AppSettings,
+    warning: Option<String>,
+}
+
+fn load_settings(data_dir: &Path) -> SettingsSnapshot {
+    match AppSettings::load(data_dir) {
+        Ok(settings) => SettingsSnapshot {
+            settings,
+            warning: None,
+        },
+        Err(error) => {
+            let mut settings = AppSettings::default();
+            settings.auto_update = false;
+            SettingsSnapshot {
+                settings,
+                warning: Some(format!(
+                    "Settings could not be loaded; defaults are active and the original file was kept. {error}"
+                )),
+            }
+        }
+    }
 }
 
 fn with_store<T>(
@@ -226,8 +252,13 @@ fn restore_from_backup(path: String, state: State<'_, AppState>) -> Result<(), S
     terminote_core::restore_backup(&state.data_dir, Path::new(&path))
         .map_err(|error| error.to_string())?;
     let restored_store = NoteStore::open(&state.data_dir).map_err(|error| error.to_string())?;
+    let restored_settings = load_settings(&state.data_dir);
     *store = restored_store;
-    *settings = AppSettings::load(&state.data_dir);
+    *settings = restored_settings.settings;
+    *state
+        .settings_warning
+        .lock()
+        .map_err(|_| "Settings are busy. Try again.".to_string())? = restored_settings.warning;
     Ok(())
 }
 
@@ -267,12 +298,18 @@ fn duplicate_note(id: u64, state: State<'_, AppState>) -> Result<Option<Note>, S
 }
 
 #[tauri::command]
-fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
-    state
+fn get_settings(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> {
+    let settings = state
         .settings
         .lock()
         .map(|settings| settings.clone())
-        .map_err(|_| "Settings are busy. Try again.".to_string())
+        .map_err(|_| "Settings are busy. Try again.".to_string())?;
+    let warning = state
+        .settings_warning
+        .lock()
+        .map_err(|_| "Settings are busy. Try again.".to_string())?
+        .clone();
+    Ok(SettingsSnapshot { settings, warning })
 }
 
 #[tauri::command]
@@ -285,6 +322,10 @@ fn save_settings(settings: AppSettings, state: State<'_, AppState>) -> Result<()
         .lock()
         .map_err(|_| "Settings are busy. Try again.".to_string())?;
     *current = settings;
+    *state
+        .settings_warning
+        .lock()
+        .map_err(|_| "Settings are busy. Try again.".to_string())? = None;
     Ok(())
 }
 
@@ -464,10 +505,25 @@ fn start_update_check(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         if enabled {
             let data_dir = state.data_dir.clone();
             tauri::async_runtime::spawn(async move {
-                if let Some(path) = updater::download_update(&data_dir).await {
-                    if let Ok(mut ready) = app.state::<AppState>().update_path.lock() {
-                        *ready = Some(path);
-                        let _ = app.emit("terminote-update-ready", ());
+                match updater::download_update(&data_dir).await {
+                    Ok(Some(path)) => match app.state::<AppState>().update_path.lock() {
+                        Ok(mut ready) => {
+                            *ready = Some(path);
+                            let _ = app.emit("terminote-update-ready", ());
+                        }
+                        Err(_) => {
+                            let _ = app.emit(
+                                "terminote-action-error",
+                                "An update was downloaded but could not be offered. Restart TermiNote and try again.",
+                            );
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(error) => {
+                        let _ = app.emit(
+                            "terminote-action-error",
+                            format!("Update check failed: {error}"),
+                        );
                     }
                 }
             });
@@ -581,7 +637,9 @@ pub fn run() {
     let data_dir = terminote_core::resolve_data_dir(&environment, &exe);
     let store = NoteStore::open(&data_dir)
         .unwrap_or_else(|error| panic!("Could not open the TermiNote notebook: {error}"));
-    let settings = AppSettings::load(&data_dir);
+    let settings_snapshot = load_settings(&data_dir);
+    let settings = settings_snapshot.settings.clone();
+    let settings_warning = settings_snapshot.warning;
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -603,6 +661,7 @@ pub fn run() {
         .manage(AppState {
             store: Mutex::new(store),
             settings: Mutex::new(settings.clone()),
+            settings_warning: Mutex::new(settings_warning),
             data_dir: data_dir.clone(),
             ui_ready: AtomicBool::new(false),
             instance_lock: Mutex::new(None),
