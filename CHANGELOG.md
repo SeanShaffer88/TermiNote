@@ -4,6 +4,12 @@ All notable changes to TermiNote are recorded here.
 
 ## Unreleased
 
+## 0.8.6 - 2026-12-01
+
+- Prevent stale autosaves from deleting newer recovery drafts.
+- Make Quit work before UI listeners register and when the UI stops responding.
+- Show tray note-creation failures and test creating a note on Windows.
+
 ## 0.8.5 - 2026-11-28
 
 - Use TermiNote from the command line without opening the app. Local tools can list, search, and read notes in a format they can use.

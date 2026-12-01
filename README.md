@@ -41,15 +41,15 @@ Install Rust for the MSVC target, the Dioxus CLI (`dx`), the Tauri CLI (`cargo-t
 
 ```powershell
 cargo test --locked -p terminote-core
-cargo check --locked -p terminote-ui
+cargo check --locked -p terminote-ui --target wasm32-unknown-unknown
 Push-Location src-tauri
 cargo tauri build --target x86_64-pc-windows-msvc --no-bundle
 cargo test --locked -p terminote --lib
 Pop-Location
-ISCC.exe /DAppVersion=0.8.5 installer\TermiNote.iss
+ISCC.exe /DAppVersion=0.8.6 installer\TermiNote.iss
 ```
 
-The v0.8.4 release publishes an Inno Setup installer and a separate portable ZIP. CI checks the core, WebAssembly UI, Windows build, updater safeguards, and packaging; the hosted Windows job installs the build and tests tray restore and Quit. See [QUALITY.md](QUALITY.md) for the verification boundary.
+The release workflow publishes an Inno Setup installer and a separate portable ZIP. CI checks the core, WebAssembly UI, Windows build, updater safeguards, and packaging; the hosted Windows job installs the build and tests tray restore and Quit. See [QUALITY.md](QUALITY.md) for the verification boundary.
 
 ## CLI
 
