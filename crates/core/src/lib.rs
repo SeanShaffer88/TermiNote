@@ -695,6 +695,21 @@ impl NoteStore {
         remove_if_exists(&self.data_dir.join("recovery").join(format!("recovery-{id}.md")))
     }
 
+    pub fn remove_recovery_draft_if_matches(&self, note: &Note) -> io::Result<bool> {
+        let Some(draft) = load_recovery_drafts(&self.data_dir)?
+            .into_iter()
+            .find(|draft| draft.id == note.id)
+        else {
+            return Ok(false);
+        };
+        if draft.title == note.title && draft.body == note.body && draft.tags == note.tags {
+            self.remove_recovery_draft(note.id)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     pub fn recover_draft(&mut self, id: u64) -> io::Result<Option<Note>> {
         let Some(draft) = load_recovery_drafts(&self.data_dir)?
             .into_iter()
@@ -1455,6 +1470,34 @@ mod tests {
         assert_eq!(recovered.id, original.id);
         assert_eq!(recovered.title, "Draft edited");
         assert_eq!(recovered.body, "unsaved text");
+        assert!(load_recovery_drafts(temp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stale_save_does_not_remove_a_newer_recovery_draft() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = NoteStore::open(temp.path()).unwrap();
+        let original = store.add("Draft", "saved", &[]).unwrap();
+        store
+            .write_recovery_draft(&original, "Latest title", "latest text", &["idea".into()])
+            .unwrap();
+
+        let stale_save = store
+            .update(original.id, "Old title", "old text", &[])
+            .unwrap()
+            .unwrap();
+        assert!(!store.remove_recovery_draft_if_matches(&stale_save).unwrap());
+
+        let drafts = load_recovery_drafts(temp.path()).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].title, "Latest title");
+        assert_eq!(drafts[0].body, "latest text");
+
+        let latest_save = store
+            .update(original.id, "Latest title", "latest text", &["idea".into()])
+            .unwrap()
+            .unwrap();
+        assert!(store.remove_recovery_draft_if_matches(&latest_save).unwrap());
         assert!(load_recovery_drafts(temp.path()).unwrap().is_empty());
     }
 }

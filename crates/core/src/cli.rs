@@ -357,7 +357,10 @@ pub fn run_cli_with(
             let Some(path) = positional.first() else {
                 return usage(err, "Usage: terminote export FILE");
             };
-            match store.export_json().and_then(|json| fs::write(path, json).map_err(|error| serde_json::Error::io(error))) {
+            match store
+                .export_json()
+                .and_then(|json| fs::write(path, json).map_err(serde_json::Error::io))
+            {
                 Ok(()) => {
                     let _ = writeln!(out, "Exported {} note(s) to {path}.", store.notes.len());
                     0

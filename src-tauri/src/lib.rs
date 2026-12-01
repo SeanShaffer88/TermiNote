@@ -2,7 +2,10 @@ use std::{
     fs,
     fs::File,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 #[cfg(windows)]
 use std::process::Command;
@@ -20,6 +23,7 @@ struct AppState {
     store: Mutex<NoteStore>,
     settings: Mutex<AppSettings>,
     data_dir: PathBuf,
+    ui_ready: AtomicBool,
     instance_lock: Mutex<Option<File>>,
     update_path: Mutex<Option<PathBuf>>,
 }
@@ -67,11 +71,16 @@ fn update_note(
         let updated = store
             .update(id, &title, &body, &tags)
             .map_err(|e| e.to_string())?;
-        if updated.is_some() {
-            let _ = store.remove_recovery_draft(id);
+        if let Some(saved) = updated.as_ref() {
+            let _ = store.remove_recovery_draft_if_matches(saved);
         }
         Ok(updated)
     })
+}
+
+#[tauri::command]
+fn mark_ui_ready(state: State<'_, AppState>) {
+    state.ui_ready.store(true, Ordering::Release);
 }
 
 #[tauri::command]
@@ -327,6 +336,36 @@ fn resolve_close_request(
     Ok(())
 }
 
+fn request_quit(app: &AppHandle) {
+    if !app
+        .state::<AppState>()
+        .ui_ready
+        .load(Ordering::Acquire)
+    {
+        app.exit(0);
+        return;
+    }
+
+    let result = app.emit("terminote-quit-requested", ());
+    #[cfg(windows)]
+    record_tray_test_event(if result.is_ok() {
+        "menu:quit-emitted"
+    } else {
+        "menu:quit-emit-error"
+    });
+    let _ = result;
+
+    // The UI normally flushes saves and exits through resolve_close_request.
+    // Keep a native fallback so a broken or unresponsive WebView cannot trap Quit.
+    let fallback_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        #[cfg(windows)]
+        record_tray_test_event("menu:quit-fallback-exit");
+        fallback_app.exit(0);
+    });
+}
+
 #[tauri::command]
 fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if !state
@@ -491,26 +530,26 @@ fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             "open" => restore_window(app),
             "new-note" => {
                 let state = app.state::<AppState>();
-                if let Ok(mut store) = state.store.lock() {
-                    if let Ok(note) = store.add("Untitled note", "", &[]) {
+                let result = match state.store.lock() {
+                    Ok(mut store) => {
+                        store.add("Untitled note", "", &[]).map_err(|error| error.to_string())
+                    }
+                    Err(_) => Err("The notebook is busy. Try again.".into()),
+                };
+                match result {
+                    Ok(note) => {
                         let _ = app.emit("terminote-new-note", note.id);
+                    }
+                    Err(error) => {
+                        let _ = app.emit(
+                            "terminote-action-error",
+                            format!("Could not create note: {error}"),
+                        );
                     }
                 }
                 restore_window(app);
             }
-            "quit" => {
-                let result = app.emit("terminote-quit-requested", ());
-                #[cfg(windows)]
-                record_tray_test_event(if result.is_ok() { "menu:quit-emitted" } else { "menu:quit-emit-error" });
-                let _ = result;
-                let fallback_app = app.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    #[cfg(windows)]
-                    record_tray_test_event("menu:quit-fallback-exit");
-                    fallback_app.exit(0);
-                });
-            }
+            "quit" => request_quit(app),
             _ => {}
             }
         })
@@ -565,6 +604,7 @@ pub fn run() {
             store: Mutex::new(store),
             settings: Mutex::new(settings.clone()),
             data_dir: data_dir.clone(),
+            ui_ready: AtomicBool::new(false),
             instance_lock: Mutex::new(None),
             update_path: Mutex::new(None),
         })
@@ -630,8 +670,10 @@ pub fn run() {
                         api.prevent_close();
                         if action == "tray" && tray_enabled {
                             let _ = event_window.hide();
+                        } else if !state.ui_ready.load(Ordering::Acquire) {
+                            app_handle.exit(0);
                         } else if action == "quit" || action == "tray" {
-                            let _ = app_handle.emit("terminote-quit-requested", ());
+                            request_quit(&app_handle);
                         } else {
                             let _ = app_handle.emit("terminote-close-requested", ());
                         }
@@ -684,6 +726,7 @@ pub fn run() {
             duplicate_note,
             get_settings,
             save_settings,
+            mark_ui_ready,
             resolve_close_request,
             install_update,
             start_update_check

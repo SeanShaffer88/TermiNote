@@ -81,6 +81,10 @@ async fn resolve_close_request(action: &str, remember: bool) -> Result<(), Strin
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
+async fn mark_ui_ready() {
+    let _ = tauri_invoke("mark_ui_ready", JsValue::NULL).await;
+}
+
 async fn install_update() -> Result<(), String> {
     let value = tauri_invoke("install_update", JsValue::NULL).await;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
@@ -813,13 +817,24 @@ pub fn App() -> Element {
                         Ok(loaded) => {
                             if let Some(note) = loaded.iter().find(|note| note.id == id).cloned() {
                                 active.set(Some(note));
+                                message.set("New note".into());
+                            } else {
+                                message.set("Note was created, but could not be loaded.".into());
                             }
                             note_list.set(loaded);
-                            message.set("New note".into());
                         }
                         Err(error) => message.set(format!("Could not load new note: {error}")),
                     }
                 });
+            }
+        }) as Box<dyn FnMut(JsValue)>);
+        let mut action_error_status = status;
+        let action_error_listener = Closure::wrap(Box::new(move |event: JsValue| {
+            if let Some(message) = js_sys::Reflect::get(&event, &JsValue::from_str("payload"))
+                .ok()
+                .and_then(|payload| payload.as_string())
+            {
+                action_error_status.set(message);
             }
         }) as Box<dyn FnMut(JsValue)>);
         let mut note_list = notes;
@@ -869,22 +884,17 @@ pub fn App() -> Element {
         spawn(async move {
             let _ = tauri_listen("terminote-close-requested", &close_listener).await;
             close_listener.forget();
-        });
-        spawn(async move {
             let _ = tauri_listen("terminote-new-note", &new_note_listener).await;
             new_note_listener.forget();
-        });
-        spawn(async move {
+            let _ = tauri_listen("terminote-action-error", &action_error_listener).await;
+            action_error_listener.forget();
             let _ = tauri_listen("tauri://file-drop", &file_drop_listener).await;
             file_drop_listener.forget();
-        });
-        spawn(async move {
             let _ = tauri_listen("terminote-quit-requested", &quit_listener).await;
             quit_listener.forget();
-        });
-        spawn(async move {
             let _ = tauri_listen("terminote-update-ready", &update_listener).await;
             update_listener.forget();
+            mark_ui_ready().await;
         });
 
         let mut note_list = notes;
