@@ -211,6 +211,30 @@ try {
     Open-HiddenTrayIcons
     $trayIcon = Wait-ForTrayIcon
     Click-Element -Element $trayIcon -Right
+    $newNoteDeadline = (Get-Date).AddSeconds(10)
+    $newNoteItems = @()
+    do {
+        $newNoteItems = @(Find-ElementsByName -Name "New note" -ControlTypes @(
+            [System.Windows.Automation.ControlType]::MenuItem,
+            [System.Windows.Automation.ControlType]::Button))
+        if ($newNoteItems.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $newNoteDeadline)
+    if ($newNoteItems.Count -eq 0) { throw "The tray context menu did not expose its New note item." }
+    Invoke-AccessibleElement -Element $newNoteItems[0]
+    $noteDeadline = (Get-Date).AddSeconds(10)
+    do {
+        $createdNotes = @(Get-ChildItem (Join-Path $dataPath "notes") -Filter "*.md" -ErrorAction SilentlyContinue)
+        if ($createdNotes.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $noteDeadline)
+    if ($createdNotes.Count -eq 0) { throw "Selecting New note from the tray did not create a note file." }
+    Write-Host "PASS: selecting New note from the tray created a saved note."
+
+    Minimize-WindowForTrayTest -WindowHandle $windowHandle
+    Open-HiddenTrayIcons
+    $trayIcon = Wait-ForTrayIcon
+    Click-Element -Element $trayIcon -Right
     $quitDeadline = (Get-Date).AddSeconds(10)
     $quitItems = @()
     $nativeMenu = [IntPtr]::Zero
