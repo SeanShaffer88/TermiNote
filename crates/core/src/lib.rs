@@ -1380,6 +1380,7 @@ fn now_seconds() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn note(title: &str, body: &str) -> Note {
         Note {
@@ -1626,6 +1627,115 @@ mod tests {
         let drafts = load_recovery_drafts(&data).unwrap();
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].title, "Live draft");
+    }
+
+    #[test]
+    fn resolve_data_dir_prefers_the_environment_override() {
+        let executable = Path::new("C:/apps/TermiNote.exe");
+        let override_dir = "C:/notebooks/main";
+        let environment = HashMap::from([
+            ("TERMINOTE_DATA".to_string(), override_dir.to_string()),
+            ("LOCALAPPDATA".to_string(), "C:/users/me/AppData/Local".to_string()),
+        ]);
+        assert_eq!(
+            resolve_data_dir(&environment, executable),
+            PathBuf::from(override_dir)
+        );
+
+        let json_override = "C:/notebooks/portable.json";
+        let environment = HashMap::from([
+            ("TERMINOTE_DATA".to_string(), json_override.to_string()),
+            ("LOCALAPPDATA".to_string(), "C:/users/me/AppData/Local".to_string()),
+        ]);
+        assert_eq!(
+            resolve_data_dir(&environment, executable),
+            PathBuf::from("C:/notebooks")
+        );
+
+        let environment = HashMap::from([
+            ("TERMINOTE_DATA".to_string(), String::new()),
+            ("LOCALAPPDATA".to_string(), "C:/users/me/AppData/Local".to_string()),
+        ]);
+        assert_eq!(
+            resolve_data_dir(&environment, executable),
+            PathBuf::from("C:/users/me/AppData/Local").join("TermiNote")
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_uses_the_portable_marker_before_local_app_data() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("portable.txt"), "").unwrap();
+        let environment = HashMap::from([(
+            "LOCALAPPDATA".to_string(),
+            "C:/users/me/AppData/Local".to_string(),
+        )]);
+        assert_eq!(
+            resolve_data_dir(&environment, temp.path().join("TermiNote.exe").as_path()),
+            temp.path()
+        );
+
+        let plain = temp.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        let empty_environment: HashMap<String, String> = HashMap::new();
+        assert_eq!(
+            resolve_data_dir(
+                &empty_environment,
+                plain.join("TermiNote.exe").as_path()
+            ),
+            std::env::temp_dir().join("terminote")
+        );
+    }
+
+    #[test]
+    fn backup_data_rejects_nested_or_non_empty_destinations() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let mut store = NoteStore::open(&data).unwrap();
+        store.add("Backup me", "Body", &[]).unwrap();
+
+        assert_eq!(
+            backup_data(&data, &data).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            backup_data(&data, &data.join("inside")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        let occupied = temp.path().join("occupied");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("stale.txt"), "keep out").unwrap();
+        assert_eq!(
+            backup_data(&data, &occupied).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+
+        let fresh = temp.path().join("fresh");
+        let copied = backup_data(&data, &fresh).unwrap();
+        assert!(copied >= 1);
+        assert!(fresh.join("notes").is_dir());
+    }
+
+    #[test]
+    fn empty_trash_stops_at_a_failure_and_keeps_the_remaining_notes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = NoteStore::open(temp.path()).unwrap();
+        let first = store.add("First", "", &[]).unwrap();
+        let second = store.add("Second", "", &[]).unwrap();
+        store.move_to_trash(first.id).unwrap();
+        store.move_to_trash(second.id).unwrap();
+        let first_path = trash_dir(temp.path()).join(note_file_name(&store.trash[0]));
+        fs::remove_file(&first_path).unwrap();
+        fs::create_dir(&first_path).unwrap();
+
+        assert!(store.empty_trash().is_err());
+        assert_eq!(store.trash.len(), 2);
+
+        fs::remove_dir(&first_path).unwrap();
+        assert_eq!(store.empty_trash().unwrap(), 2);
+        assert!(store.trash.is_empty());
+        assert!(!trash_dir(temp.path()).join(note_file_name(&second)).exists());
     }
 
     #[test]
