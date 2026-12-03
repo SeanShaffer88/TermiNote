@@ -314,13 +314,13 @@ fn get_settings(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> 
 
 #[tauri::command]
 fn save_settings(settings: AppSettings, state: State<'_, AppState>) -> Result<(), String> {
-    settings
-        .save(&state.data_dir)
-        .map_err(|error| error.to_string())?;
     let mut current = state
         .settings
         .lock()
         .map_err(|_| "Settings are busy. Try again.".to_string())?;
+    settings
+        .save(&state.data_dir)
+        .map_err(|error| error.to_string())?;
     *current = settings;
     *state
         .settings_warning
@@ -348,11 +348,11 @@ fn resolve_close_request(
         return Err("Enable the system tray option before minimizing there.".into());
     }
     if remember {
-        let mut updated = state
+        let mut current = state
             .settings
             .lock()
-            .map_err(|_| "Settings are busy. Try again.".to_string())?
-            .clone();
+            .map_err(|_| "Settings are busy. Try again.".to_string())?;
+        let mut updated = current.clone();
         updated.close_action = action.clone();
         if action == "tray" {
             updated.minimize_to_tray = true;
@@ -360,10 +360,7 @@ fn resolve_close_request(
         updated
             .save(&state.data_dir)
             .map_err(|error| error.to_string())?;
-        *state
-            .settings
-            .lock()
-            .map_err(|_| "Settings are busy. Try again.".to_string())? = updated;
+        *current = updated;
     }
     match action.as_str() {
         "tray" => {
