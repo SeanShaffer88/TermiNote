@@ -2,7 +2,7 @@
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use terminote_core::{AppSettings, ImportResult, Note, SortMode, markdown::MarkdownFormat};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::closure::Closure;
@@ -74,6 +74,12 @@ struct PendingSave {
     saving: bool,
 }
 
+#[derive(Deserialize)]
+struct SettingsSnapshot {
+    settings: AppSettings,
+    warning: Option<String>,
+}
+
 async fn resolve_close_request(action: &str, remember: bool) -> Result<(), String> {
     let args = serde_wasm_bindgen::to_value(&CloseRequestArgs { action, remember })
         .map_err(|error| error.to_string())?;
@@ -142,7 +148,7 @@ async fn load_trash() -> Result<Vec<Note>, String> {
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
-async fn load_settings() -> Result<AppSettings, String> {
+async fn load_settings() -> Result<SettingsSnapshot, String> {
     let value = tauri_invoke("get_settings", JsValue::NULL).await;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
@@ -314,26 +320,34 @@ fn queue_note_save(
                         continue;
                     }
                     let recovered = persist_recovery_draft(&current.note).await.is_ok();
-                    let completed = {
+                    let completion = {
                         let mut pending_saves = pending.write();
-                        if pending_saves
-                            .get(&id)
-                            .is_some_and(|item| item.revision == current.revision)
-                        {
-                            pending_saves.remove(&id);
-                            true
-                        } else {
-                            false
+                        match pending_saves.get(&id) {
+                            Some(item) if item.revision != current.revision => None,
+                            Some(_) if recovered => {
+                                pending_saves.remove(&id);
+                                Some(true)
+                            }
+                            Some(_) => {
+                                if let Some(item) = pending_saves.get_mut(&id) {
+                                    item.saving = false;
+                                }
+                                Some(false)
+                            }
+                            None => Some(true),
                         }
                     };
-                    if !completed {
+                    let Some(recovered) = completion else {
                         continue;
-                    }
+                    };
                     status.set(if recovered {
                         format!("Save failed; recovery draft kept ({error})")
                     } else {
-                        format!("Save failed: {error}")
+                        format!(
+                            "Save failed and recovery draft could not be kept ({error}). Keep TermiNote open and retry."
+                        )
                     });
+                    break;
                 }
             }
             break;
@@ -341,10 +355,13 @@ fn queue_note_save(
     });
 }
 
-async fn flush_pending_saves(pending: Signal<std::collections::HashMap<u64, PendingSave>>) {
+async fn flush_pending_saves(
+    pending: Signal<std::collections::HashMap<u64, PendingSave>>,
+    allow_recovery_fallback: bool,
+) -> Result<(), String> {
     for _ in 0..40 {
         if pending.read().is_empty() {
-            return;
+            return Ok(());
         }
         TimeoutFuture::new(50).await;
     }
@@ -353,8 +370,18 @@ async fn flush_pending_saves(pending: Signal<std::collections::HashMap<u64, Pend
         .values()
         .map(|item| item.note.clone())
         .collect();
-    for note in notes {
-        let _ = persist_recovery_draft(&note).await;
+    crate::save::persist_all(
+        notes,
+        |note| async move { persist_recovery_draft(&note).await },
+    )
+    .await
+    .map_err(|error| {
+        format!("Could not preserve unsaved edits. Keep TermiNote open and retry: {error}")
+    })?;
+    if allow_recovery_fallback {
+        Ok(())
+    } else {
+        Err("Unsaved edits were preserved as recovery drafts. Save them before restoring a backup.".into())
     }
 }
 
@@ -865,7 +892,10 @@ pub fn App() -> Element {
         let mut quit_status = status;
         let quit_listener = Closure::wrap(Box::new(move |_event: JsValue| {
             spawn(async move {
-                flush_pending_saves(pending_queue).await;
+                if let Err(error) = flush_pending_saves(pending_queue, true).await {
+                    quit_status.set(error);
+                    return;
+                }
                 if let Err(error) = resolve_close_request("quit", false).await {
                     quit_status.set(format!("Could not quit: {error}"));
                 }
@@ -875,7 +905,10 @@ pub fn App() -> Element {
         let mut update_status = status;
         let update_listener = Closure::wrap(Box::new(move |_event: JsValue| {
             spawn(async move {
-                flush_pending_saves(pending_queue).await;
+                if let Err(error) = flush_pending_saves(pending_queue, true).await {
+                    update_status.set(error);
+                    return;
+                }
                 if let Err(error) = install_update().await {
                     update_status.set(format!("Could not install update: {error}"));
                 }
@@ -1014,11 +1047,22 @@ pub fn App() -> Element {
     use_effect(move || {
         spawn(async move {
             match (load_notes().await, load_settings().await) {
-                (Ok(loaded), Ok(saved_settings)) => {
+                (Ok(loaded), Ok(snapshot)) => {
                     let count = loaded.len();
-                    let drafts = load_recovery_drafts()
-                        .await
-                        .unwrap_or_default()
+                    let mut warnings = Vec::new();
+                    if let Some(warning) = snapshot.warning {
+                        warnings.push(warning);
+                    }
+                    let saved_settings = snapshot.settings;
+                    let drafts = match load_recovery_drafts().await {
+                        Ok(drafts) => drafts,
+                        Err(error) => {
+                            warnings.push(format!(
+                                "Could not check recovery drafts; unsaved drafts may be unavailable: {error}"
+                            ));
+                            Vec::new()
+                        }
+                    }
                         .into_iter()
                         .filter(|draft| {
                             loaded
@@ -1034,7 +1078,11 @@ pub fn App() -> Element {
                     let check_updates = saved_settings.auto_update;
                     notes.set(loaded);
                     settings.set(saved_settings);
-                    status.set(format!("{count} notes loaded"));
+                    status.set(if warnings.is_empty() {
+                        format!("{count} notes loaded")
+                    } else {
+                        warnings.join(" ")
+                    });
                     if check_updates {
                         spawn(start_update_check());
                     }
@@ -1941,10 +1989,14 @@ pub fn App() -> Element {
                             button {
                                 class: "confirm-button",
                                 onclick: move |_| async move {
-                                    flush_pending_saves(pending_saves).await;
-                                    match resolve_close_request("quit", *remember_close.read()).await {
-                                        Ok(()) => close_prompt.set(false),
-                                        Err(error) => status.set(format!("Could not quit: {error}")),
+                                    match flush_pending_saves(pending_saves, true).await {
+                                        Ok(()) => {
+                                            match resolve_close_request("quit", *remember_close.read()).await {
+                                                Ok(()) => close_prompt.set(false),
+                                                Err(error) => status.set(format!("Could not quit: {error}")),
+                                            }
+                                        }
+                                        Err(error) => status.set(error),
                                     }
                                     remember_close.set(false);
                                 },
@@ -2066,16 +2118,37 @@ pub fn App() -> Element {
                                             if path.is_empty() {
                                                 status.set("Enter a backup folder path".into());
                                             } else {
-                                                flush_pending_saves(pending_saves).await;
-                                                match invoke_path::<()>("restore_from_backup", &path).await {
-                                                    Ok(()) => {
-                                                        if let Ok(items) = load_notes().await { notes.set(items); }
-                                                        if let Ok(items) = load_trash().await { trash.set(items); }
-                                                        if let Ok(saved) = load_settings().await { settings.set(saved); }
-                                                        active_note.set(None);
-                                                        status.set("Backup restored; current notes were kept in a safety backup".into());
-                                                    }
-                                                    Err(error) => status.set(format!("Restore failed: {error}")),
+                                                match flush_pending_saves(pending_saves, false).await {
+                                                    Err(error) => status.set(error),
+                                                    Ok(()) => match invoke_path::<()>("restore_from_backup", &path).await {
+                                                        Ok(()) => {
+                                                            let mut warnings = Vec::new();
+                                                            match load_notes().await {
+                                                                Ok(items) => notes.set(items),
+                                                                Err(error) => warnings.push(format!("Backup restored, but notes could not be reloaded: {error}")),
+                                                            }
+                                                            match load_trash().await {
+                                                                Ok(items) => trash.set(items),
+                                                                Err(error) => warnings.push(format!("Backup restored, but Trash could not be reloaded: {error}")),
+                                                            }
+                                                            match load_settings().await {
+                                                                Ok(saved) => {
+                                                                    settings.set(saved.settings);
+                                                                    if let Some(warning) = saved.warning {
+                                                                        warnings.push(warning);
+                                                                    }
+                                                                }
+                                                                Err(error) => warnings.push(format!("Backup restored, but settings could not be reloaded: {error}")),
+                                                            }
+                                                            active_note.set(None);
+                                                            status.set(if warnings.is_empty() {
+                                                                "Backup restored; current notes were kept in a safety backup".into()
+                                                            } else {
+                                                                warnings.join(" ")
+                                                            });
+                                                        }
+                                                        Err(error) => status.set(format!("Restore failed: {error}")),
+                                                    },
                                                 }
                                             }
                                         }

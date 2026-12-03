@@ -13,4 +13,4 @@
 - Keep user data when uninstalling. Permanent deletion must remain explicit.
 - Release assets are exactly `TermiNote-Setup-x64.exe` and `TermiNote-Portable-x64.zip`; no ARM64 artifacts.
 - Do not start a performance rewrite until profiling establishes a bottleneck.
-- Run core tests and the UI check for changes; rely on Windows x64 CI for native packaging.
+- Run core tests, UI tests, and the UI check for changes; rely on Windows x64 CI for native packaging.
