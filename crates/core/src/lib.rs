@@ -919,12 +919,18 @@ pub fn restore_backup(data_dir: &Path, backup: &Path) -> io::Result<()> {
     );
     let stage = data_dir.join(format!(".restore-stage-{unique}"));
     let previous_notes = data_dir.join(format!(".restore-old-{unique}"));
+    let previous_recovery = data_dir.join(format!(".restore-old-recovery-{unique}"));
     let safety = data_dir.join("backups").join(format!("pre-restore-{unique}"));
     fs::create_dir_all(&stage)?;
     copy_tree(&source_notes, &stage.join("notes"))?;
     let source_settings = backup.join("settings.json");
     if source_settings.is_file() {
         fs::copy(&source_settings, stage.join("settings.json"))?;
+    }
+    let source_recovery = backup.join("recovery");
+    let has_recovery = source_recovery.is_dir();
+    if has_recovery {
+        copy_tree(&source_recovery, &stage.join("recovery"))?;
     }
     if data_dir.join("notes").is_dir() || data_dir.join("settings.json").is_file() {
         fs::create_dir_all(&safety)?;
@@ -933,6 +939,28 @@ pub fn restore_backup(data_dir: &Path, backup: &Path) -> io::Result<()> {
         }
         if data_dir.join("settings.json").is_file() {
             fs::copy(data_dir.join("settings.json"), safety.join("settings.json"))?;
+        }
+    }
+    let live_recovery = recovery_dir(data_dir);
+    let had_recovery = live_recovery.exists();
+    if has_recovery && live_recovery.is_dir() {
+        fs::create_dir_all(&safety)?;
+        copy_tree(&live_recovery, &safety.join("recovery"))?;
+    }
+
+    if has_recovery {
+        if live_recovery.exists() {
+            fs::rename(&live_recovery, &previous_recovery)?;
+        }
+        if let Err(error) = fs::rename(stage.join("recovery"), &live_recovery) {
+            if live_recovery.exists() {
+                let _ = fs::remove_dir_all(&live_recovery);
+            }
+            if previous_recovery.exists() {
+                let _ = fs::rename(&previous_recovery, &live_recovery);
+            }
+            let _ = fs::remove_dir_all(&stage);
+            return Err(error);
         }
     }
 
@@ -957,6 +985,15 @@ pub fn restore_backup(data_dir: &Path, backup: &Path) -> io::Result<()> {
             if had_notes {
                 let _ = fs::rename(&previous_notes, &live_notes);
             }
+            if has_recovery {
+                if had_recovery {
+                    if previous_recovery.exists() {
+                        let _ = fs::rename(&previous_recovery, &live_recovery);
+                    }
+                } else {
+                    let _ = fs::remove_dir_all(&live_recovery);
+                }
+            }
             if safety.join("settings.json").is_file() {
                 let _ = fs::copy(safety.join("settings.json"), data_dir.join("settings.json"));
             }
@@ -966,6 +1003,9 @@ pub fn restore_backup(data_dir: &Path, backup: &Path) -> io::Result<()> {
     }
     if had_notes {
         fs::remove_dir_all(previous_notes)?;
+    }
+    if previous_recovery.exists() {
+        fs::remove_dir_all(previous_recovery)?;
     }
     let _ = fs::remove_dir_all(stage);
     Ok(())
@@ -1490,6 +1530,51 @@ mod tests {
                 .unwrap()
                 .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with("pre-restore-"))
         );
+    }
+
+    #[test]
+    fn restore_backup_replaces_recovery_drafts_from_the_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let backup = temp.path().join("backup");
+        let mut store = NoteStore::open(&data).unwrap();
+        let note = store.add("Before backup", "Original", &[]).unwrap();
+        store
+            .write_recovery_draft(&note, "Archived draft", "archived text", &[])
+            .unwrap();
+        backup_data(&data, &backup).unwrap();
+
+        store.update(note.id, "Before backup", "Edited after backup", &[])
+            .unwrap();
+        store
+            .write_recovery_draft(&note, "Live draft", "live text", &[])
+            .unwrap();
+        restore_backup(&data, &backup).unwrap();
+
+        let drafts = load_recovery_drafts(&data).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].title, "Archived draft");
+        assert_eq!(drafts[0].body, "archived text");
+        let restored = NoteStore::open(&data).unwrap();
+        assert_eq!(restored.notes[0].body, "Original");
+    }
+
+    #[test]
+    fn restore_backup_without_recovery_keeps_the_live_drafts() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let backup = temp.path().join("backup");
+        let mut store = NoteStore::open(&data).unwrap();
+        let note = store.add("Before backup", "Original", &[]).unwrap();
+        backup_data(&data, &backup).unwrap();
+        store
+            .write_recovery_draft(&note, "Live draft", "live text", &[])
+            .unwrap();
+        restore_backup(&data, &backup).unwrap();
+
+        let drafts = load_recovery_drafts(&data).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].title, "Live draft");
     }
 
     #[test]
