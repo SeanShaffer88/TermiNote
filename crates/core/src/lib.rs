@@ -568,8 +568,10 @@ impl NoteStore {
                 note.order = index as i64;
             }
         }
-        for note in &mut updated {
-            self.write_note(note)?;
+        for (index, note) in updated.iter_mut().enumerate() {
+            if note.order != self.notes[index].order {
+                self.write_note(note)?;
+            }
         }
         self.notes = updated;
         Ok(())
@@ -1474,6 +1476,32 @@ mod tests {
         assert_eq!(store.notes.len(), 1);
         assert!(notes_dir(temp.path()).join(note_file_name(&store.notes[0])).exists());
         assert_eq!(store.trash.len(), 0);
+    }
+
+    #[test]
+    fn reorder_writes_only_notes_whose_order_changed() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = NoteStore::open(temp.path()).unwrap();
+        let first = store.add("First", "", &[]).unwrap();
+        let second = store.add("Second", "", &[]).unwrap();
+        let third = store.add("Third", "", &[]).unwrap();
+        let first_path = notes_dir(temp.path()).join(note_file_name(&first));
+        fs::remove_file(&first_path).unwrap();
+        fs::create_dir(&first_path).unwrap();
+
+        store
+            .reorder(&[first.id, second.id, third.id])
+            .expect("a no-op reorder must not rewrite unchanged note files");
+
+        fs::remove_dir(&first_path).unwrap();
+        store.reorder(&[third.id, second.id, first.id]).unwrap();
+        let reopened = NoteStore::open(temp.path()).unwrap();
+        let mut manual = reopened.list("", None, false, SortMode::Manual);
+        manual.sort_by_key(|note| note.order);
+        assert_eq!(
+            manual.iter().map(|note| note.id).collect::<Vec<_>>(),
+            [third.id, second.id, first.id]
+        );
     }
 
     #[test]
