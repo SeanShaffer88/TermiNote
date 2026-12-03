@@ -4,6 +4,17 @@ All notable changes to TermiNote are recorded here.
 
 ## Unreleased
 
+- Restore recovery drafts from backups; a restore without a recovery folder keeps live drafts.
+- Import trashed notes from exported JSON; re-importing the same export no longer duplicates anything.
+- Hold the settings lock across settings saves so a concurrent backup restore cannot be overwritten.
+- Show a native error dialog instead of crashing when the notebook cannot be opened at startup.
+- Share note matching and sorting between the core store and the UI to prevent drift.
+- Skip rewriting note files whose manual order did not change.
+- Let slow update downloads finish by replacing the 120-second total cap with connect and read timeouts.
+- Extract pending-save revision gating into a headless module with tests.
+- Fix collapsible-if clippy warnings and gate core clippy with `-D warnings` in CI.
+- Add headless tests for data-dir resolution, backup guards, trash emptying, and reordering.
+
 ## 0.8.7 - 2026-12-01
 
 - Keep TermiNote open when unsaved edits cannot be preserved during Quit, update, or backup restore.
