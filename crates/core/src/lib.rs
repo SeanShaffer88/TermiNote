@@ -302,37 +302,13 @@ impl NoteStore {
         untagged: bool,
         sort: SortMode,
     ) -> Vec<Note> {
-        let needle = search.trim().to_lowercase();
         let mut values: Vec<Note> = self
             .notes
             .iter()
-            .filter(|note| {
-                let matches_search = needle.is_empty()
-                    || note.title.to_lowercase().contains(&needle)
-                    || note.body.to_lowercase().contains(&needle)
-                    || note.tags.iter().any(|value| value.contains(&needle));
-                let matches_tag = match tag {
-                    Some(tag) => note.tags.iter().any(|value| value == tag),
-                    None if untagged => note.tags.is_empty(),
-                    None => true,
-                };
-                matches_search && matches_tag
-            })
+            .filter(|note| note_matches(note, search, tag, untagged))
             .cloned()
             .collect();
-
-        values.sort_by(|a, b| {
-            let pin = b.pinned.cmp(&a.pinned);
-            if pin != std::cmp::Ordering::Equal {
-                return pin;
-            }
-            match sort {
-                SortMode::ModifiedDesc => b.modified.cmp(&a.modified).then(a.id.cmp(&b.id)),
-                SortMode::TitleAsc => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-                SortMode::CreatedDesc => b.created.cmp(&a.created).then(a.id.cmp(&b.id)),
-                SortMode::Manual => a.order.cmp(&b.order).then(a.id.cmp(&b.id)),
-            }
-        });
+        sort_notes(&mut values, sort);
         values
     }
 
@@ -417,11 +393,11 @@ impl NoteStore {
         note.file_name = None;
         self.write_note(&mut note)?;
         let new_path = self.path_for(&note);
-        if old_path != new_path {
-            if let Err(error) = remove_if_exists(&old_path) {
-                let _ = remove_if_exists(&new_path);
-                return Err(error);
-            }
+        if old_path != new_path
+            && let Err(error) = remove_if_exists(&old_path)
+        {
+            let _ = remove_if_exists(&new_path);
+            return Err(error);
         }
         self.notes.remove(index);
         self.trash.push(note);
@@ -441,11 +417,11 @@ impl NoteStore {
         note.order = self.notes.len() as i64;
         self.write_note(&mut note)?;
         let new_path = self.path_for(&note);
-        if old_path != new_path {
-            if let Err(error) = remove_if_exists(&old_path) {
-                let _ = remove_if_exists(&new_path);
-                return Err(error);
-            }
+        if old_path != new_path
+            && let Err(error) = remove_if_exists(&old_path)
+        {
+            let _ = remove_if_exists(&new_path);
+            return Err(error);
         }
         self.trash.remove(index);
         self.notes.push(note);
@@ -592,8 +568,10 @@ impl NoteStore {
                 note.order = index as i64;
             }
         }
-        for note in &mut updated {
-            self.write_note(note)?;
+        for (index, note) in updated.iter_mut().enumerate() {
+            if note.order != self.notes[index].order {
+                self.write_note(note)?;
+            }
         }
         self.notes = updated;
         Ok(())
@@ -668,6 +646,7 @@ impl NoteStore {
         let mut known: HashSet<(String, String)> = self
             .notes
             .iter()
+            .chain(&self.trash)
             .map(|note| (note.title.clone(), note.body.clone()))
             .collect();
         let mut result = ImportResult {
@@ -675,32 +654,54 @@ impl NoteStore {
             skipped: 0,
         };
         for note in incoming.notes {
-            if known.contains(&(note.title.clone(), note.body.clone())) {
-                result.skipped += 1;
-                continue;
-            }
-            let mut imported = Note {
-                id: self.allocate_id(),
-                title: if note.title.trim().is_empty() {
-                    "Untitled note".into()
-                } else {
-                    note.title.clone()
-                },
-                body: note.body.clone(),
-                tags: normalize_tags(note.tags.iter().map(String::as_str)),
-                pinned: note.pinned,
-                created: note.created,
-                modified: note.modified,
-                order: self.notes.len() as i64,
-                file_name: None,
-                file_in_trash: false,
-            };
-            self.write_note(&mut imported)?;
-            self.notes.push(imported);
-            known.insert((note.title.clone(), note.body.clone()));
-            result.imported += 1;
+            self.import_one(note, false, &mut known, &mut result)?;
+        }
+        for note in incoming.trash {
+            self.import_one(note, true, &mut known, &mut result)?;
         }
         Ok(result)
+    }
+
+    fn import_one(
+        &mut self,
+        note: Note,
+        in_trash: bool,
+        known: &mut HashSet<(String, String)>,
+        result: &mut ImportResult,
+    ) -> io::Result<()> {
+        if known.contains(&(note.title.clone(), note.body.clone())) {
+            result.skipped += 1;
+            return Ok(());
+        }
+        let mut imported = Note {
+            id: self.allocate_id(),
+            title: if note.title.trim().is_empty() {
+                "Untitled note".into()
+            } else {
+                note.title.clone()
+            },
+            body: note.body.clone(),
+            tags: normalize_tags(note.tags.iter().map(String::as_str)),
+            pinned: note.pinned,
+            created: note.created,
+            modified: note.modified,
+            order: if in_trash {
+                self.trash.len() as i64
+            } else {
+                self.notes.len() as i64
+            },
+            file_name: None,
+            file_in_trash: in_trash,
+        };
+        self.write_note(&mut imported)?;
+        if in_trash {
+            self.trash.push(imported);
+        } else {
+            self.notes.push(imported);
+        }
+        known.insert((note.title.clone(), note.body.clone()));
+        result.imported += 1;
+        Ok(())
     }
 
     pub fn write_recovery_draft(
@@ -778,6 +779,35 @@ impl NoteStore {
     fn write_note(&self, note: &mut Note) -> io::Result<()> {
         write_note_to(&self.data_dir, note)
     }
+}
+
+pub fn note_matches(note: &Note, search: &str, tag: Option<&str>, untagged: bool) -> bool {
+    let needle = search.trim().to_lowercase();
+    let matches_search = needle.is_empty()
+        || note.title.to_lowercase().contains(&needle)
+        || note.body.to_lowercase().contains(&needle)
+        || note.tags.iter().any(|value| value.contains(&needle));
+    let matches_tag = match tag {
+        Some(tag) => note.tags.iter().any(|value| value == tag),
+        None if untagged => note.tags.is_empty(),
+        None => true,
+    };
+    matches_search && matches_tag
+}
+
+pub fn sort_notes(notes: &mut [Note], sort: SortMode) {
+    notes.sort_by(|a, b| {
+        let pin = b.pinned.cmp(&a.pinned);
+        if pin != std::cmp::Ordering::Equal {
+            return pin;
+        }
+        match sort {
+            SortMode::ModifiedDesc => b.modified.cmp(&a.modified).then(a.id.cmp(&b.id)),
+            SortMode::TitleAsc => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            SortMode::CreatedDesc => b.created.cmp(&a.created).then(a.id.cmp(&b.id)),
+            SortMode::Manual => a.order.cmp(&b.order).then(a.id.cmp(&b.id)),
+        }
+    });
 }
 
 pub fn resolve_data_dir(
@@ -919,12 +949,18 @@ pub fn restore_backup(data_dir: &Path, backup: &Path) -> io::Result<()> {
     );
     let stage = data_dir.join(format!(".restore-stage-{unique}"));
     let previous_notes = data_dir.join(format!(".restore-old-{unique}"));
+    let previous_recovery = data_dir.join(format!(".restore-old-recovery-{unique}"));
     let safety = data_dir.join("backups").join(format!("pre-restore-{unique}"));
     fs::create_dir_all(&stage)?;
     copy_tree(&source_notes, &stage.join("notes"))?;
     let source_settings = backup.join("settings.json");
     if source_settings.is_file() {
         fs::copy(&source_settings, stage.join("settings.json"))?;
+    }
+    let source_recovery = backup.join("recovery");
+    let has_recovery = source_recovery.is_dir();
+    if has_recovery {
+        copy_tree(&source_recovery, &stage.join("recovery"))?;
     }
     if data_dir.join("notes").is_dir() || data_dir.join("settings.json").is_file() {
         fs::create_dir_all(&safety)?;
@@ -933,6 +969,28 @@ pub fn restore_backup(data_dir: &Path, backup: &Path) -> io::Result<()> {
         }
         if data_dir.join("settings.json").is_file() {
             fs::copy(data_dir.join("settings.json"), safety.join("settings.json"))?;
+        }
+    }
+    let live_recovery = recovery_dir(data_dir);
+    let had_recovery = live_recovery.exists();
+    if has_recovery && live_recovery.is_dir() {
+        fs::create_dir_all(&safety)?;
+        copy_tree(&live_recovery, &safety.join("recovery"))?;
+    }
+
+    if has_recovery {
+        if live_recovery.exists() {
+            fs::rename(&live_recovery, &previous_recovery)?;
+        }
+        if let Err(error) = fs::rename(stage.join("recovery"), &live_recovery) {
+            if live_recovery.exists() {
+                let _ = fs::remove_dir_all(&live_recovery);
+            }
+            if previous_recovery.exists() {
+                let _ = fs::rename(&previous_recovery, &live_recovery);
+            }
+            let _ = fs::remove_dir_all(&stage);
+            return Err(error);
         }
     }
 
@@ -957,6 +1015,15 @@ pub fn restore_backup(data_dir: &Path, backup: &Path) -> io::Result<()> {
             if had_notes {
                 let _ = fs::rename(&previous_notes, &live_notes);
             }
+            if has_recovery {
+                if had_recovery {
+                    if previous_recovery.exists() {
+                        let _ = fs::rename(&previous_recovery, &live_recovery);
+                    }
+                } else {
+                    let _ = fs::remove_dir_all(&live_recovery);
+                }
+            }
             if safety.join("settings.json").is_file() {
                 let _ = fs::copy(safety.join("settings.json"), data_dir.join("settings.json"));
             }
@@ -966,6 +1033,9 @@ pub fn restore_backup(data_dir: &Path, backup: &Path) -> io::Result<()> {
     }
     if had_notes {
         fs::remove_dir_all(previous_notes)?;
+    }
+    if previous_recovery.exists() {
+        fs::remove_dir_all(previous_recovery)?;
     }
     let _ = fs::remove_dir_all(stage);
     Ok(())
@@ -1252,13 +1322,12 @@ fn write_note_to(data_dir: &Path, note: &mut Note) -> io::Result<()> {
     let path = folder.join(note_file_name(note));
     let old_path = note.file_name.as_ref().map(|name| folder.join(name));
     atomic_write(&path, &encode_note_file(note))?;
-    if let Some(old) = old_path {
-        if old != path {
-            if let Err(error) = remove_if_exists(&old) {
-                let _ = remove_if_exists(&path);
-                return Err(error);
-            }
-        }
+    if let Some(old) = old_path
+        && old != path
+        && let Err(error) = remove_if_exists(&old)
+    {
+        let _ = remove_if_exists(&path);
+        return Err(error);
     }
     note.file_name = path.file_name().map(|name| name.to_string_lossy().into_owned());
     Ok(())
@@ -1318,6 +1387,7 @@ fn now_seconds() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn note(title: &str, body: &str) -> Note {
         Note {
@@ -1359,6 +1429,33 @@ mod tests {
     }
 
     #[test]
+    fn note_matching_and_sorting_match_the_store_list_rules() {
+        let mut pinned_old = note("Pinned old", "zebra body");
+        pinned_old.id = 1;
+        pinned_old.pinned = true;
+        pinned_old.modified = 100;
+        let mut plain_new = note("Plain new", "apple body");
+        plain_new.id = 2;
+        plain_new.pinned = false;
+        plain_new.modified = 200;
+
+        assert!(note_matches(&plain_new, "apple", None, false));
+        assert!(note_matches(&pinned_old, "ZEBRA", None, false));
+        assert!(note_matches(&plain_new, "plain", None, false));
+        assert!(!note_matches(&plain_new, "zebra", None, false));
+        assert!(!note_matches(&plain_new, "missing", None, false));
+        assert!(note_matches(&plain_new, "", Some("idea"), false));
+        assert!(!note_matches(&plain_new, "", Some("missing"), false));
+        assert!(!note_matches(&plain_new, "", None, true));
+
+        let mut notes = vec![plain_new.clone(), pinned_old.clone()];
+        sort_notes(&mut notes, SortMode::ModifiedDesc);
+        assert_eq!(notes.iter().map(|note| note.id).collect::<Vec<_>>(), [1, 2]);
+        sort_notes(&mut notes, SortMode::TitleAsc);
+        assert_eq!(notes.iter().map(|note| note.id).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
     fn tag_normalization_deduplicates_and_suggests_existing_tags() {
         assert_eq!(parse_tags(" Idea, prompt, IDEA "), ["idea", "prompt"]);
         assert_eq!(
@@ -1379,6 +1476,32 @@ mod tests {
         assert_eq!(store.notes.len(), 1);
         assert!(notes_dir(temp.path()).join(note_file_name(&store.notes[0])).exists());
         assert_eq!(store.trash.len(), 0);
+    }
+
+    #[test]
+    fn reorder_writes_only_notes_whose_order_changed() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = NoteStore::open(temp.path()).unwrap();
+        let first = store.add("First", "", &[]).unwrap();
+        let second = store.add("Second", "", &[]).unwrap();
+        let third = store.add("Third", "", &[]).unwrap();
+        let first_path = notes_dir(temp.path()).join(note_file_name(&first));
+        fs::remove_file(&first_path).unwrap();
+        fs::create_dir(&first_path).unwrap();
+
+        store
+            .reorder(&[first.id, second.id, third.id])
+            .expect("a no-op reorder must not rewrite unchanged note files");
+
+        fs::remove_dir(&first_path).unwrap();
+        store.reorder(&[third.id, second.id, first.id]).unwrap();
+        let reopened = NoteStore::open(temp.path()).unwrap();
+        let mut manual = reopened.list("", None, false, SortMode::Manual);
+        manual.sort_by_key(|note| note.order);
+        assert_eq!(
+            manual.iter().map(|note| note.id).collect::<Vec<_>>(),
+            [third.id, second.id, first.id]
+        );
     }
 
     #[test]
@@ -1420,6 +1543,35 @@ mod tests {
         assert_eq!(imported.created, 10);
         assert_eq!(imported.modified, 11);
         assert_eq!(imported.tags, ["idea"]);
+    }
+
+    #[test]
+    fn json_import_brings_in_trash_and_re_importing_is_idempotent() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut source = NoteStore::open(temp.path().join("source")).unwrap();
+        let kept = source.add("Kept", "Kept body", &[]).unwrap();
+        let thrown_away = source.add("Trashed", "Trashed body", &["idea".into()]).unwrap();
+        source.move_to_trash(thrown_away.id).unwrap();
+        let _ = kept;
+        let json = source.export_json().unwrap();
+
+        let mut target = NoteStore::open(temp.path().join("target")).unwrap();
+        let first = target.import_json(&json).unwrap();
+        assert_eq!(first.imported, 2);
+        assert_eq!(first.skipped, 0);
+        assert_eq!(target.notes.len(), 1);
+        assert_eq!(target.trash.len(), 1);
+        assert_eq!(target.trash[0].title, "Trashed");
+        assert!(target.get_trashed(target.trash[0].id).is_some());
+        assert!(trash_dir(temp.path().join("target").as_path())
+            .join(note_file_name(&target.trash[0]))
+            .exists());
+
+        let second = target.import_json(&json).unwrap();
+        assert_eq!(second.imported, 0);
+        assert_eq!(second.skipped, 2);
+        assert_eq!(target.notes.len(), 1);
+        assert_eq!(target.trash.len(), 1);
     }
 
     #[test]
@@ -1490,6 +1642,160 @@ mod tests {
                 .unwrap()
                 .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with("pre-restore-"))
         );
+    }
+
+    #[test]
+    fn restore_backup_replaces_recovery_drafts_from_the_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let backup = temp.path().join("backup");
+        let mut store = NoteStore::open(&data).unwrap();
+        let note = store.add("Before backup", "Original", &[]).unwrap();
+        store
+            .write_recovery_draft(&note, "Archived draft", "archived text", &[])
+            .unwrap();
+        backup_data(&data, &backup).unwrap();
+
+        store.update(note.id, "Before backup", "Edited after backup", &[])
+            .unwrap();
+        store
+            .write_recovery_draft(&note, "Live draft", "live text", &[])
+            .unwrap();
+        restore_backup(&data, &backup).unwrap();
+
+        let drafts = load_recovery_drafts(&data).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].title, "Archived draft");
+        assert_eq!(drafts[0].body, "archived text");
+        let restored = NoteStore::open(&data).unwrap();
+        assert_eq!(restored.notes[0].body, "Original");
+    }
+
+    #[test]
+    fn restore_backup_without_recovery_keeps_the_live_drafts() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let backup = temp.path().join("backup");
+        let mut store = NoteStore::open(&data).unwrap();
+        let note = store.add("Before backup", "Original", &[]).unwrap();
+        backup_data(&data, &backup).unwrap();
+        store
+            .write_recovery_draft(&note, "Live draft", "live text", &[])
+            .unwrap();
+        restore_backup(&data, &backup).unwrap();
+
+        let drafts = load_recovery_drafts(&data).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].title, "Live draft");
+    }
+
+    #[test]
+    fn resolve_data_dir_prefers_the_environment_override() {
+        let executable = Path::new("C:/apps/TermiNote.exe");
+        let override_dir = "C:/notebooks/main";
+        let environment = HashMap::from([
+            ("TERMINOTE_DATA".to_string(), override_dir.to_string()),
+            ("LOCALAPPDATA".to_string(), "C:/users/me/AppData/Local".to_string()),
+        ]);
+        assert_eq!(
+            resolve_data_dir(&environment, executable),
+            PathBuf::from(override_dir)
+        );
+
+        let json_override = "C:/notebooks/portable.json";
+        let environment = HashMap::from([
+            ("TERMINOTE_DATA".to_string(), json_override.to_string()),
+            ("LOCALAPPDATA".to_string(), "C:/users/me/AppData/Local".to_string()),
+        ]);
+        assert_eq!(
+            resolve_data_dir(&environment, executable),
+            PathBuf::from("C:/notebooks")
+        );
+
+        let environment = HashMap::from([
+            ("TERMINOTE_DATA".to_string(), String::new()),
+            ("LOCALAPPDATA".to_string(), "C:/users/me/AppData/Local".to_string()),
+        ]);
+        assert_eq!(
+            resolve_data_dir(&environment, executable),
+            PathBuf::from("C:/users/me/AppData/Local").join("TermiNote")
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_uses_the_portable_marker_before_local_app_data() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("portable.txt"), "").unwrap();
+        let environment = HashMap::from([(
+            "LOCALAPPDATA".to_string(),
+            "C:/users/me/AppData/Local".to_string(),
+        )]);
+        assert_eq!(
+            resolve_data_dir(&environment, temp.path().join("TermiNote.exe").as_path()),
+            temp.path()
+        );
+
+        let plain = temp.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        let empty_environment: HashMap<String, String> = HashMap::new();
+        assert_eq!(
+            resolve_data_dir(
+                &empty_environment,
+                plain.join("TermiNote.exe").as_path()
+            ),
+            std::env::temp_dir().join("terminote")
+        );
+    }
+
+    #[test]
+    fn backup_data_rejects_nested_or_non_empty_destinations() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let mut store = NoteStore::open(&data).unwrap();
+        store.add("Backup me", "Body", &[]).unwrap();
+
+        assert_eq!(
+            backup_data(&data, &data).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            backup_data(&data, &data.join("inside")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        let occupied = temp.path().join("occupied");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("stale.txt"), "keep out").unwrap();
+        assert_eq!(
+            backup_data(&data, &occupied).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+
+        let fresh = temp.path().join("fresh");
+        let copied = backup_data(&data, &fresh).unwrap();
+        assert!(copied >= 1);
+        assert!(fresh.join("notes").is_dir());
+    }
+
+    #[test]
+    fn empty_trash_stops_at_a_failure_and_keeps_the_remaining_notes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = NoteStore::open(temp.path()).unwrap();
+        let first = store.add("First", "", &[]).unwrap();
+        let second = store.add("Second", "", &[]).unwrap();
+        store.move_to_trash(first.id).unwrap();
+        store.move_to_trash(second.id).unwrap();
+        let first_path = trash_dir(temp.path()).join(note_file_name(&store.trash[0]));
+        fs::remove_file(&first_path).unwrap();
+        fs::create_dir(&first_path).unwrap();
+
+        assert!(store.empty_trash().is_err());
+        assert_eq!(store.trash.len(), 2);
+
+        fs::remove_dir(&first_path).unwrap();
+        assert_eq!(store.empty_trash().unwrap(), 2);
+        assert!(store.trash.is_empty());
+        assert!(!trash_dir(temp.path()).join(note_file_name(&second)).exists());
     }
 
     #[test]

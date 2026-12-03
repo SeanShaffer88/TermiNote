@@ -314,13 +314,13 @@ fn get_settings(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> 
 
 #[tauri::command]
 fn save_settings(settings: AppSettings, state: State<'_, AppState>) -> Result<(), String> {
-    settings
-        .save(&state.data_dir)
-        .map_err(|error| error.to_string())?;
     let mut current = state
         .settings
         .lock()
         .map_err(|_| "Settings are busy. Try again.".to_string())?;
+    settings
+        .save(&state.data_dir)
+        .map_err(|error| error.to_string())?;
     *current = settings;
     *state
         .settings_warning
@@ -348,11 +348,11 @@ fn resolve_close_request(
         return Err("Enable the system tray option before minimizing there.".into());
     }
     if remember {
-        let mut updated = state
+        let mut current = state
             .settings
             .lock()
-            .map_err(|_| "Settings are busy. Try again.".to_string())?
-            .clone();
+            .map_err(|_| "Settings are busy. Try again.".to_string())?;
+        let mut updated = current.clone();
         updated.close_action = action.clone();
         if action == "tray" {
             updated.minimize_to_tray = true;
@@ -360,10 +360,7 @@ fn resolve_close_request(
         updated
             .save(&state.data_dir)
             .map_err(|error| error.to_string())?;
-        *state
-            .settings
-            .lock()
-            .map_err(|_| "Settings are busy. Try again.".to_string())? = updated;
+        *current = updated;
     }
     match action.as_str() {
         "tray" => {
@@ -631,12 +628,43 @@ fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn report_startup_failure(error: &std::io::Error) -> ! {
+    let message = format!(
+        "Could not open the TermiNote notebook.\n\n{error}\n\nYour notes were not changed. Check the notebook folder or set TERMINOTE_DATA, then start TermiNote again."
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let text: Vec<u16> = std::ffi::OsStr::new(&message)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let caption: Vec<u16> = std::ffi::OsStr::new("TermiNote")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                caption.as_ptr(),
+                windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("{message}");
+    std::process::exit(1);
+}
+
 pub fn run() {
     let exe = std::env::current_exe().unwrap_or_default();
     let environment = std::env::vars().collect::<std::collections::HashMap<_, _>>();
     let data_dir = terminote_core::resolve_data_dir(&environment, &exe);
-    let store = NoteStore::open(&data_dir)
-        .unwrap_or_else(|error| panic!("Could not open the TermiNote notebook: {error}"));
+    let store = match NoteStore::open(&data_dir) {
+        Ok(store) => store,
+        Err(error) => report_startup_failure(&error),
+    };
     let settings_snapshot = load_settings(&data_dir);
     let settings = settings_snapshot.settings.clone();
     let settings_warning = settings_snapshot.warning;

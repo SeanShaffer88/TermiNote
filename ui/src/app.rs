@@ -3,7 +3,11 @@
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use serde::{Deserialize, Serialize};
-use terminote_core::{AppSettings, ImportResult, Note, SortMode, markdown::MarkdownFormat};
+use terminote_core::{
+    AppSettings, ImportResult, Note, SortMode, markdown::MarkdownFormat,
+    note_matches, sort_notes,
+};
+use crate::save_queue::{PendingSave, complete_if_current, enqueue, finish_failed, is_outdated};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
@@ -65,13 +69,6 @@ struct RenameTagArgs<'a> {
 #[derive(Serialize)]
 struct TagArgs<'a> {
     tag: &'a str,
-}
-
-#[derive(Clone)]
-struct PendingSave {
-    note: Note,
-    revision: u64,
-    saving: bool,
 }
 
 #[derive(Deserialize)]
@@ -254,26 +251,7 @@ fn queue_note_save(
     let id = note.id;
     let start_worker = {
         let mut pending_saves = pending.write();
-        if let Some(item) = pending_saves.get_mut(&id) {
-            item.note = note;
-            item.revision = item.revision.wrapping_add(1);
-            if item.saving {
-                false
-            } else {
-                item.saving = true;
-                true
-            }
-        } else {
-            pending_saves.insert(
-                id,
-                PendingSave {
-                    note,
-                    revision: 1,
-                    saving: true,
-                },
-            );
-            true
-        }
+        enqueue(&mut pending_saves, note)
     };
     status.set("Saving…".into());
     if !start_worker {
@@ -293,15 +271,7 @@ fn queue_note_save(
                 Ok(saved) => {
                     let completed = {
                         let mut pending_saves = pending.write();
-                        if pending_saves
-                            .get(&id)
-                            .is_some_and(|item| item.revision == current.revision)
-                        {
-                            pending_saves.remove(&id);
-                            true
-                        } else {
-                            false
-                        }
+                        complete_if_current(&mut pending_saves, id, current.revision)
                     };
                     if !completed {
                         continue;
@@ -312,30 +282,13 @@ fn queue_note_save(
                     status.set("Saved".into());
                 }
                 Err(error) => {
-                    if pending
-                        .read()
-                        .get(&id)
-                        .is_some_and(|item| item.revision != current.revision)
-                    {
+                    if is_outdated(&pending.read(), id, current.revision) {
                         continue;
                     }
                     let recovered = persist_recovery_draft(&current.note).await.is_ok();
                     let completion = {
                         let mut pending_saves = pending.write();
-                        match pending_saves.get(&id) {
-                            Some(item) if item.revision != current.revision => None,
-                            Some(_) if recovered => {
-                                pending_saves.remove(&id);
-                                Some(true)
-                            }
-                            Some(_) => {
-                                if let Some(item) = pending_saves.get_mut(&id) {
-                                    item.saving = false;
-                                }
-                                Some(false)
-                            }
-                            None => Some(true),
-                        }
+                        finish_failed(&mut pending_saves, id, current.revision, recovered)
                     };
                     let Some(recovered) = completion else {
                         continue;
@@ -1113,38 +1066,17 @@ pub fn App() -> Element {
             )
         })
         .collect();
-    let search = query.read().to_lowercase();
+    let search = query.read().clone();
     let tag_filter = selected_tag.read().clone();
+    let untagged = tag_filter.as_deref() == Some("");
+    let tag = if untagged { None } else { tag_filter.as_deref() };
     let mut visible: Vec<Note> = notes
         .read()
         .iter()
-        .filter(|note| {
-            let matches_search = search.is_empty()
-                || note.title.to_lowercase().contains(&search)
-                || note.body.to_lowercase().contains(&search)
-                || note.tags.iter().any(|tag| tag.contains(&search));
-            let matches_tag = match tag_filter.as_deref() {
-                Some("") => note.tags.is_empty(),
-                Some(tag) => note.tags.iter().any(|value| value == tag),
-                None => true,
-            };
-            matches_search && matches_tag
-        })
+        .filter(|note| note_matches(note, &search, tag, untagged))
         .cloned()
         .collect();
-    let sort = settings.read().sort;
-    visible.sort_by(|left, right| {
-        let pin_order = right.pinned.cmp(&left.pinned);
-        if pin_order != std::cmp::Ordering::Equal {
-            return pin_order;
-        }
-        match sort {
-            SortMode::ModifiedDesc => right.modified.cmp(&left.modified),
-            SortMode::TitleAsc => left.title.to_lowercase().cmp(&right.title.to_lowercase()),
-            SortMode::CreatedDesc => right.created.cmp(&left.created),
-            SortMode::Manual => left.order.cmp(&right.order),
-        }
-    });
+    sort_notes(&mut visible, settings.read().sort);
 
     rsx! {
         link { rel: "stylesheet", href: CSS }

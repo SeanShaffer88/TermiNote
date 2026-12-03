@@ -28,6 +28,9 @@ jobs:
         with:
           cache-bin: true
 
+      - name: Lint Rust core
+        run: cargo clippy --locked -p terminote-core --all-targets -- -D warnings
+
       - name: Test note storage and CLI
         run: cargo test --locked -p terminote-core
 
