@@ -302,37 +302,13 @@ impl NoteStore {
         untagged: bool,
         sort: SortMode,
     ) -> Vec<Note> {
-        let needle = search.trim().to_lowercase();
         let mut values: Vec<Note> = self
             .notes
             .iter()
-            .filter(|note| {
-                let matches_search = needle.is_empty()
-                    || note.title.to_lowercase().contains(&needle)
-                    || note.body.to_lowercase().contains(&needle)
-                    || note.tags.iter().any(|value| value.contains(&needle));
-                let matches_tag = match tag {
-                    Some(tag) => note.tags.iter().any(|value| value == tag),
-                    None if untagged => note.tags.is_empty(),
-                    None => true,
-                };
-                matches_search && matches_tag
-            })
+            .filter(|note| note_matches(note, search, tag, untagged))
             .cloned()
             .collect();
-
-        values.sort_by(|a, b| {
-            let pin = b.pinned.cmp(&a.pinned);
-            if pin != std::cmp::Ordering::Equal {
-                return pin;
-            }
-            match sort {
-                SortMode::ModifiedDesc => b.modified.cmp(&a.modified).then(a.id.cmp(&b.id)),
-                SortMode::TitleAsc => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-                SortMode::CreatedDesc => b.created.cmp(&a.created).then(a.id.cmp(&b.id)),
-                SortMode::Manual => a.order.cmp(&b.order).then(a.id.cmp(&b.id)),
-            }
-        });
+        sort_notes(&mut values, sort);
         values
     }
 
@@ -801,6 +777,35 @@ impl NoteStore {
     fn write_note(&self, note: &mut Note) -> io::Result<()> {
         write_note_to(&self.data_dir, note)
     }
+}
+
+pub fn note_matches(note: &Note, search: &str, tag: Option<&str>, untagged: bool) -> bool {
+    let needle = search.trim().to_lowercase();
+    let matches_search = needle.is_empty()
+        || note.title.to_lowercase().contains(&needle)
+        || note.body.to_lowercase().contains(&needle)
+        || note.tags.iter().any(|value| value.contains(&needle));
+    let matches_tag = match tag {
+        Some(tag) => note.tags.iter().any(|value| value == tag),
+        None if untagged => note.tags.is_empty(),
+        None => true,
+    };
+    matches_search && matches_tag
+}
+
+pub fn sort_notes(notes: &mut [Note], sort: SortMode) {
+    notes.sort_by(|a, b| {
+        let pin = b.pinned.cmp(&a.pinned);
+        if pin != std::cmp::Ordering::Equal {
+            return pin;
+        }
+        match sort {
+            SortMode::ModifiedDesc => b.modified.cmp(&a.modified).then(a.id.cmp(&b.id)),
+            SortMode::TitleAsc => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            SortMode::CreatedDesc => b.created.cmp(&a.created).then(a.id.cmp(&b.id)),
+            SortMode::Manual => a.order.cmp(&b.order).then(a.id.cmp(&b.id)),
+        }
+    });
 }
 
 pub fn resolve_data_dir(
@@ -1419,6 +1424,33 @@ mod tests {
         assert_eq!(decoded.title, "Hand-written note");
         assert_eq!(decoded.body, "Hand-written note\nsecond line");
         assert_eq!(decoded.created, 42);
+    }
+
+    #[test]
+    fn note_matching_and_sorting_match_the_store_list_rules() {
+        let mut pinned_old = note("Pinned old", "zebra body");
+        pinned_old.id = 1;
+        pinned_old.pinned = true;
+        pinned_old.modified = 100;
+        let mut plain_new = note("Plain new", "apple body");
+        plain_new.id = 2;
+        plain_new.pinned = false;
+        plain_new.modified = 200;
+
+        assert!(note_matches(&plain_new, "apple", None, false));
+        assert!(note_matches(&pinned_old, "ZEBRA", None, false));
+        assert!(note_matches(&plain_new, "plain", None, false));
+        assert!(!note_matches(&plain_new, "zebra", None, false));
+        assert!(!note_matches(&plain_new, "missing", None, false));
+        assert!(note_matches(&plain_new, "", Some("idea"), false));
+        assert!(!note_matches(&plain_new, "", Some("missing"), false));
+        assert!(!note_matches(&plain_new, "", None, true));
+
+        let mut notes = vec![plain_new.clone(), pinned_old.clone()];
+        sort_notes(&mut notes, SortMode::ModifiedDesc);
+        assert_eq!(notes.iter().map(|note| note.id).collect::<Vec<_>>(), [1, 2]);
+        sort_notes(&mut notes, SortMode::TitleAsc);
+        assert_eq!(notes.iter().map(|note| note.id).collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]

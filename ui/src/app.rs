@@ -3,7 +3,10 @@
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use serde::{Deserialize, Serialize};
-use terminote_core::{AppSettings, ImportResult, Note, SortMode, markdown::MarkdownFormat};
+use terminote_core::{
+    AppSettings, ImportResult, Note, SortMode, markdown::MarkdownFormat,
+    note_matches, sort_notes,
+};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
@@ -1113,38 +1116,17 @@ pub fn App() -> Element {
             )
         })
         .collect();
-    let search = query.read().to_lowercase();
+    let search = query.read().clone();
     let tag_filter = selected_tag.read().clone();
+    let untagged = tag_filter.as_deref() == Some("");
+    let tag = if untagged { None } else { tag_filter.as_deref() };
     let mut visible: Vec<Note> = notes
         .read()
         .iter()
-        .filter(|note| {
-            let matches_search = search.is_empty()
-                || note.title.to_lowercase().contains(&search)
-                || note.body.to_lowercase().contains(&search)
-                || note.tags.iter().any(|tag| tag.contains(&search));
-            let matches_tag = match tag_filter.as_deref() {
-                Some("") => note.tags.is_empty(),
-                Some(tag) => note.tags.iter().any(|value| value == tag),
-                None => true,
-            };
-            matches_search && matches_tag
-        })
+        .filter(|note| note_matches(note, &search, tag, untagged))
         .cloned()
         .collect();
-    let sort = settings.read().sort;
-    visible.sort_by(|left, right| {
-        let pin_order = right.pinned.cmp(&left.pinned);
-        if pin_order != std::cmp::Ordering::Equal {
-            return pin_order;
-        }
-        match sort {
-            SortMode::ModifiedDesc => right.modified.cmp(&left.modified),
-            SortMode::TitleAsc => left.title.to_lowercase().cmp(&right.title.to_lowercase()),
-            SortMode::CreatedDesc => right.created.cmp(&left.created),
-            SortMode::Manual => left.order.cmp(&right.order),
-        }
-    });
+    sort_notes(&mut visible, settings.read().sort);
 
     rsx! {
         link { rel: "stylesheet", href: CSS }
