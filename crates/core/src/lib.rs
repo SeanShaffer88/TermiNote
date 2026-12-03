@@ -668,6 +668,7 @@ impl NoteStore {
         let mut known: HashSet<(String, String)> = self
             .notes
             .iter()
+            .chain(&self.trash)
             .map(|note| (note.title.clone(), note.body.clone()))
             .collect();
         let mut result = ImportResult {
@@ -675,32 +676,54 @@ impl NoteStore {
             skipped: 0,
         };
         for note in incoming.notes {
-            if known.contains(&(note.title.clone(), note.body.clone())) {
-                result.skipped += 1;
-                continue;
-            }
-            let mut imported = Note {
-                id: self.allocate_id(),
-                title: if note.title.trim().is_empty() {
-                    "Untitled note".into()
-                } else {
-                    note.title.clone()
-                },
-                body: note.body.clone(),
-                tags: normalize_tags(note.tags.iter().map(String::as_str)),
-                pinned: note.pinned,
-                created: note.created,
-                modified: note.modified,
-                order: self.notes.len() as i64,
-                file_name: None,
-                file_in_trash: false,
-            };
-            self.write_note(&mut imported)?;
-            self.notes.push(imported);
-            known.insert((note.title.clone(), note.body.clone()));
-            result.imported += 1;
+            self.import_one(note, false, &mut known, &mut result)?;
+        }
+        for note in incoming.trash {
+            self.import_one(note, true, &mut known, &mut result)?;
         }
         Ok(result)
+    }
+
+    fn import_one(
+        &mut self,
+        note: Note,
+        in_trash: bool,
+        known: &mut HashSet<(String, String)>,
+        result: &mut ImportResult,
+    ) -> io::Result<()> {
+        if known.contains(&(note.title.clone(), note.body.clone())) {
+            result.skipped += 1;
+            return Ok(());
+        }
+        let mut imported = Note {
+            id: self.allocate_id(),
+            title: if note.title.trim().is_empty() {
+                "Untitled note".into()
+            } else {
+                note.title.clone()
+            },
+            body: note.body.clone(),
+            tags: normalize_tags(note.tags.iter().map(String::as_str)),
+            pinned: note.pinned,
+            created: note.created,
+            modified: note.modified,
+            order: if in_trash {
+                self.trash.len() as i64
+            } else {
+                self.notes.len() as i64
+            },
+            file_name: None,
+            file_in_trash: in_trash,
+        };
+        self.write_note(&mut imported)?;
+        if in_trash {
+            self.trash.push(imported);
+        } else {
+            self.notes.push(imported);
+        }
+        known.insert((note.title.clone(), note.body.clone()));
+        result.imported += 1;
+        Ok(())
     }
 
     pub fn write_recovery_draft(
@@ -1460,6 +1483,35 @@ mod tests {
         assert_eq!(imported.created, 10);
         assert_eq!(imported.modified, 11);
         assert_eq!(imported.tags, ["idea"]);
+    }
+
+    #[test]
+    fn json_import_brings_in_trash_and_re_importing_is_idempotent() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut source = NoteStore::open(temp.path().join("source")).unwrap();
+        let kept = source.add("Kept", "Kept body", &[]).unwrap();
+        let thrown_away = source.add("Trashed", "Trashed body", &["idea".into()]).unwrap();
+        source.move_to_trash(thrown_away.id).unwrap();
+        let _ = kept;
+        let json = source.export_json().unwrap();
+
+        let mut target = NoteStore::open(temp.path().join("target")).unwrap();
+        let first = target.import_json(&json).unwrap();
+        assert_eq!(first.imported, 2);
+        assert_eq!(first.skipped, 0);
+        assert_eq!(target.notes.len(), 1);
+        assert_eq!(target.trash.len(), 1);
+        assert_eq!(target.trash[0].title, "Trashed");
+        assert!(target.get_trashed(target.trash[0].id).is_some());
+        assert!(trash_dir(temp.path().join("target").as_path())
+            .join(note_file_name(&target.trash[0]))
+            .exists());
+
+        let second = target.import_json(&json).unwrap();
+        assert_eq!(second.imported, 0);
+        assert_eq!(second.skipped, 2);
+        assert_eq!(target.notes.len(), 1);
+        assert_eq!(target.trash.len(), 1);
     }
 
     #[test]
