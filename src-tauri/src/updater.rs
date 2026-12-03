@@ -12,6 +12,8 @@ const LATEST_RELEASE: &str =
     "https://api.github.com/repos/SeanShaffer88/TermiNote/releases/latest";
 const INSTALLER_NAME: &str = "TermiNote-Setup-x64.exe";
 const MAX_INSTALLER_BYTES: usize = 50 * 1024 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 struct Release {
@@ -62,7 +64,8 @@ async fn check_and_download(data_dir: &Path) -> Result<Option<std::path::PathBuf
         .ok_or_else(|| "Release has no valid installer hash.".to_string())?;
 
     let download = Client::builder()
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 || !trusted_download_hop(attempt.url()) {
                 attempt.stop()
