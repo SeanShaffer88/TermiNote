@@ -417,11 +417,11 @@ impl NoteStore {
         note.file_name = None;
         self.write_note(&mut note)?;
         let new_path = self.path_for(&note);
-        if old_path != new_path {
-            if let Err(error) = remove_if_exists(&old_path) {
-                let _ = remove_if_exists(&new_path);
-                return Err(error);
-            }
+        if old_path != new_path
+            && let Err(error) = remove_if_exists(&old_path)
+        {
+            let _ = remove_if_exists(&new_path);
+            return Err(error);
         }
         self.notes.remove(index);
         self.trash.push(note);
@@ -441,11 +441,11 @@ impl NoteStore {
         note.order = self.notes.len() as i64;
         self.write_note(&mut note)?;
         let new_path = self.path_for(&note);
-        if old_path != new_path {
-            if let Err(error) = remove_if_exists(&old_path) {
-                let _ = remove_if_exists(&new_path);
-                return Err(error);
-            }
+        if old_path != new_path
+            && let Err(error) = remove_if_exists(&old_path)
+        {
+            let _ = remove_if_exists(&new_path);
+            return Err(error);
         }
         self.trash.remove(index);
         self.notes.push(note);
@@ -1315,13 +1315,12 @@ fn write_note_to(data_dir: &Path, note: &mut Note) -> io::Result<()> {
     let path = folder.join(note_file_name(note));
     let old_path = note.file_name.as_ref().map(|name| folder.join(name));
     atomic_write(&path, &encode_note_file(note))?;
-    if let Some(old) = old_path {
-        if old != path {
-            if let Err(error) = remove_if_exists(&old) {
-                let _ = remove_if_exists(&path);
-                return Err(error);
-            }
-        }
+    if let Some(old) = old_path
+        && old != path
+        && let Err(error) = remove_if_exists(&old)
+    {
+        let _ = remove_if_exists(&path);
+        return Err(error);
     }
     note.file_name = path.file_name().map(|name| name.to_string_lossy().into_owned());
     Ok(())

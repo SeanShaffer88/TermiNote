@@ -86,15 +86,15 @@ pub fn to_bullet_list(text: &str) -> String {
 fn leading_marker_end(line: &str) -> Option<usize> {
     let trimmed = line.trim_start();
     let offset = line.len() - trimmed.len();
-    if let Some(rest) = trimmed.strip_prefix('•') {
-        if rest.chars().next().is_none_or(char::is_whitespace) {
-            return Some(offset + 1 + rest.len() - rest.trim_start().len());
-        }
+    if let Some(rest) = trimmed.strip_prefix('•')
+        && rest.chars().next().is_none_or(char::is_whitespace)
+    {
+        return Some(offset + 1 + rest.len() - rest.trim_start().len());
     }
-    if let Some(rest) = trimmed.strip_prefix('-').or_else(|| trimmed.strip_prefix('*')) {
-        if rest.chars().next().is_none_or(char::is_whitespace) {
-            return Some(offset + 1 + rest.len() - rest.trim_start().len());
-        }
+    if let Some(rest) = trimmed.strip_prefix('-').or_else(|| trimmed.strip_prefix('*'))
+        && rest.chars().next().is_none_or(char::is_whitespace)
+    {
+        return Some(offset + 1 + rest.len() - rest.trim_start().len());
     }
     let digits = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).count();
     if digits > 0 {
