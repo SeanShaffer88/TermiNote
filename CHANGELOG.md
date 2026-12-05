@@ -4,9 +4,6 @@ All notable changes to TermiNote are recorded here.
 
 ## Unreleased
 
-- New terminal-green theme: green text and green accent on the near-black
-  scanline background across the app, settings, and exported HTML.
-
 ## 0.8.7 - 2026-12-01
 
 - Keep TermiNote open when unsaved edits cannot be preserved during Quit, update, or backup restore.
