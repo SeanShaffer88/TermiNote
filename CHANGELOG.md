@@ -2,7 +2,7 @@
 
 All notable changes to TermiNote are recorded here.
 
-## Unreleased
+## 0.9.0 - 2026-12-05
 
 - Fix silent failures when a native command returns an error: invoke rejections
   are now caught and shown in the status bar (for example when creating or
