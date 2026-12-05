@@ -4,6 +4,11 @@ All notable changes to TermiNote are recorded here.
 
 ## Unreleased
 
+- Fix silent failures when a native command returns an error: invoke rejections
+  are now caught and shown in the status bar (for example when creating or
+  saving a note), instead of dying quietly and freezing further actions.
+- Reduce the native quit fallback from 8 seconds to 3 seconds so a stuck
+  interface cannot delay exit.
 - Add structured search operators: `tag:`, `title:`, `is:pinned`, `is:tagged`,
   and quoted exact phrases, with relevance-ranked results (title hits above tag
   and body hits, pinned notes boosted).

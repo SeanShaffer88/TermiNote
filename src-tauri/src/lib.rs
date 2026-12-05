@@ -325,7 +325,7 @@ fn quick_capture(app: &AppHandle) {
     let state = app.state::<AppState>();
     let result = match state.store.lock() {
         Ok(mut store) => store
-            .add("Quick capture", "")
+            .add("Quick capture", "", &[])
             .map_err(|error| error.to_string()),
         Err(_) => Err("The notebook is busy. Try again.".into()),
     };
@@ -494,7 +494,7 @@ fn request_quit(app: &AppHandle) {
     // Keep a native fallback so a broken or unresponsive WebView cannot trap Quit.
     let fallback_app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(8));
+        std::thread::sleep(std::time::Duration::from_secs(3));
         #[cfg(windows)]
         record_tray_test_event("menu:quit-fallback-exit");
         fallback_app.exit(0);

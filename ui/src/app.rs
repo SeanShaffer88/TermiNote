@@ -14,10 +14,35 @@ use wasm_bindgen::JsCast;
 
 static CSS: Asset = asset!("/assets/styles.css");
 
+async fn tauri_invoke(command: &str, args: JsValue) -> Result<JsValue, String> {
+    let function = invoke_function()?;
+    let pending = function
+        .call2(&JsValue::NULL, &JsValue::from_str(command), &args)
+        .map_err(error_text)?;
+    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::unchecked_from_js(pending))
+        .await
+        .map_err(error_text)
+}
+
+fn invoke_function() -> Result<js_sys::Function, String> {
+    let window = web_sys::window().ok_or_else(|| "Browser window unavailable".to_string())?;
+    let tauri = js_sys::Reflect::get(&window, &JsValue::from_str("__TAURI__"))
+        .map_err(error_text)?;
+    let core = js_sys::Reflect::get(&tauri, &JsValue::from_str("core")).map_err(error_text)?;
+    let invoke = js_sys::Reflect::get(&core, &JsValue::from_str("invoke")).map_err(error_text)?;
+    invoke
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "Tauri IPC unavailable".to_string())
+}
+
+fn error_text(error: JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| format!("{error:?}"))
+}
+
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], js_name = invoke)]
-    async fn tauri_invoke(command: &str, args: JsValue) -> JsValue;
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "event"], js_name = listen)]
     async fn tauri_listen(
         event: &str,
@@ -99,7 +124,7 @@ struct SettingsSnapshot {
 async fn resolve_close_request(action: &str, remember: bool) -> Result<(), String> {
     let args = serde_wasm_bindgen::to_value(&CloseRequestArgs { action, remember })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("resolve_close_request", args).await;
+    let value = tauri_invoke("resolve_close_request", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
@@ -108,7 +133,7 @@ async fn mark_ui_ready() {
 }
 
 async fn install_update() -> Result<(), String> {
-    let value = tauri_invoke("install_update", JsValue::NULL).await;
+    let value = tauri_invoke("install_update", JsValue::NULL).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
@@ -122,21 +147,21 @@ async fn invoke_path<T: serde::de::DeserializeOwned>(
 ) -> Result<T, String> {
     let args = serde_wasm_bindgen::to_value(&PathArgs { path })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke(command, args).await;
+    let value = tauri_invoke(command, args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn rename_tag(old: &str, new: &str) -> Result<usize, String> {
     let args = serde_wasm_bindgen::to_value(&RenameTagArgs { old, new })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("rename_tag", args).await;
+    let value = tauri_invoke("rename_tag", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn delete_tag(tag: &str) -> Result<usize, String> {
     let args =
         serde_wasm_bindgen::to_value(&TagArgs { tag }).map_err(|error| error.to_string())?;
-    let value = tauri_invoke("delete_tag", args).await;
+    let value = tauri_invoke("delete_tag", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
@@ -147,69 +172,69 @@ async fn read_text_file(path: &str) -> Result<String, String> {
 async fn write_text_file(path: &str, contents: &str) -> Result<(), String> {
     let args = serde_wasm_bindgen::to_value(&ExportTextArgs { path, contents })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("write_text_file", args).await;
+    let value = tauri_invoke("write_text_file", args).await?;
     serde_wasm_bindgen::from_value::<()>(value).map_err(|error| error.to_string())
 }
 
 async fn export_note_html(path: &str, id: u64) -> Result<(), String> {
     let args = serde_wasm_bindgen::to_value(&ExportNoteArgs { path, id })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("export_note_html", args).await;
+    let value = tauri_invoke("export_note_html", args).await?;
     serde_wasm_bindgen::from_value::<()>(value).map_err(|error| error.to_string())
 }
 
 async fn set_note_pinned(id: u64, pinned: bool) -> Result<bool, String> {
     let args = serde_wasm_bindgen::to_value(&PinArgs { id, pinned })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("set_pinned", args).await;
+    let value = tauri_invoke("set_pinned", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn save_note_order(ids: Vec<u64>) -> Result<(), String> {
     let args = serde_wasm_bindgen::to_value(&ReorderArgs { ids })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("reorder_notes", args).await;
+    let value = tauri_invoke("reorder_notes", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn load_notes() -> Result<Vec<Note>, String> {
-    let value = tauri_invoke("list_notes", JsValue::NULL).await;
+    let value = tauri_invoke("list_notes", JsValue::NULL).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn load_trash() -> Result<Vec<Note>, String> {
-    let value = tauri_invoke("list_trash", JsValue::NULL).await;
+    let value = tauri_invoke("list_trash", JsValue::NULL).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn load_settings() -> Result<SettingsSnapshot, String> {
-    let value = tauri_invoke("get_settings", JsValue::NULL).await;
+    let value = tauri_invoke("get_settings", JsValue::NULL).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn load_recovery_drafts() -> Result<Vec<Note>, String> {
-    let value = tauri_invoke("list_recovery_drafts", JsValue::NULL).await;
+    let value = tauri_invoke("list_recovery_drafts", JsValue::NULL).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn recover_draft(id: u64) -> Result<Option<Note>, String> {
     let args = serde_wasm_bindgen::to_value(&IdArgs { id })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("recover_draft", args).await;
+    let value = tauri_invoke("recover_draft", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn discard_recovery_draft(id: u64) -> Result<(), String> {
     let args = serde_wasm_bindgen::to_value(&IdArgs { id })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("discard_recovery_draft", args).await;
+    let value = tauri_invoke("discard_recovery_draft", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let args = serde_wasm_bindgen::to_value(&SettingsArgs { settings })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("save_settings", args).await;
+    let value = tauri_invoke("save_settings", args).await?;
     serde_wasm_bindgen::from_value::<()>(value).map_err(|error| error.to_string())
 }
 
@@ -225,7 +250,7 @@ async fn add_note(title: &str, body: &str) -> Result<Note, String> {
         tags: &[],
     })
     .map_err(|error| error.to_string())?;
-    let value = tauri_invoke("add_note", args).await;
+    let value = tauri_invoke("add_note", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
@@ -239,17 +264,17 @@ struct AddArgs<'a> {
 async fn invoke_id(command: &str, id: u64) -> Result<bool, String> {
     let args = serde_wasm_bindgen::to_value(&IdArgs { id })
         .map_err(|error| error.to_string())?;
-    let value = tauri_invoke(command, args).await;
+    let value = tauri_invoke(command, args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn empty_trash() -> Result<usize, String> {
-    let value = tauri_invoke("empty_trash", JsValue::NULL).await;
+    let value = tauri_invoke("empty_trash", JsValue::NULL).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
 async fn delete_all_notes() -> Result<usize, String> {
-    let value = tauri_invoke("delete_all_notes", JsValue::NULL).await;
+    let value = tauri_invoke("delete_all_notes", JsValue::NULL).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
@@ -261,7 +286,7 @@ async fn persist_note(note: &Note) -> Result<Note, String> {
         tags: &note.tags,
     };
     let args = serde_wasm_bindgen::to_value(&args).map_err(|error| error.to_string())?;
-    let value = tauri_invoke("update_note", args).await;
+    let value = tauri_invoke("update_note", args).await?;
     let saved: Option<Note> =
         serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())?;
     saved.ok_or_else(|| "Note no longer exists.".into())
@@ -275,7 +300,7 @@ async fn persist_recovery_draft(note: &Note) -> Result<(), String> {
         tags: &note.tags,
     };
     let args = serde_wasm_bindgen::to_value(&args).map_err(|error| error.to_string())?;
-    let value = tauri_invoke("write_recovery_draft", args).await;
+    let value = tauri_invoke("write_recovery_draft", args).await?;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
 }
 
