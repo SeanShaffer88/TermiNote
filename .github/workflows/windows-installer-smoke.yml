@@ -15,7 +15,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install v0.8.4, launch, and clean up
         shell: pwsh
         run: .github/scripts/windows-installer-smoke.ps1
