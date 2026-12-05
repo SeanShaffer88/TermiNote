@@ -2,6 +2,13 @@
 
 All notable changes to TermiNote are recorded here.
 
+## 0.9.1 - 2026-12-05
+
+- Fix the first-launch theme prompt: clicking a theme now previews it live
+  (the preview-clearing effect no longer treats the prompt as a closed
+  Settings panel and immediately reverts the selection).
+- Hide the + Add note button while a note is open in the editor.
+
 ## 0.9.0 - 2026-12-05
 
 - Fix silent failures when a native command returns an error: invoke rejections
