@@ -79,6 +79,8 @@ pub struct AppSettings {
     pub close_action: String,
     pub auto_update: bool,
     pub window_placement: Option<WindowPlacement>,
+    pub theme: String,
+    pub theme_prompt_seen: bool,
 }
 
 impl Default for AppSettings {
@@ -90,6 +92,8 @@ impl Default for AppSettings {
             close_action: "ask".into(),
             auto_update: true,
             window_placement: None,
+            theme: "terminal-green".into(),
+            theme_prompt_seen: false,
         }
     }
 }
@@ -1443,6 +1447,28 @@ mod tests {
             serde_json::from_slice(&fs::read(temp.path().join("settings.json")).unwrap()).unwrap();
         assert_eq!(saved["sort"], "titleAsc");
         assert_eq!(saved["textSize"], 18.0);
+    }
+
+    #[test]
+    fn settings_saved_before_theming_gain_theme_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"sort":"modifiedDesc","textSize":16,"minimize_to_tray":true,"close_action":"ask","auto_update":true,"window_placement":null}"#,
+        )
+        .unwrap();
+
+        let mut settings = AppSettings::load(temp.path()).unwrap();
+        assert_eq!(settings.theme, "terminal-green");
+        assert!(!settings.theme_prompt_seen);
+
+        settings.theme = "nord".into();
+        settings.theme_prompt_seen = true;
+        settings.save(temp.path()).unwrap();
+        let reloaded = AppSettings::load(temp.path()).unwrap();
+        assert_eq!(reloaded.theme, "nord");
+        assert!(reloaded.theme_prompt_seen);
     }
 
     #[test]

@@ -8,6 +8,7 @@ TermiNote is a Windows 11 x64 desktop notes app with a dark terminal-style theme
 - Expands notes inline: edit title, tags, Markdown text, or checklist items without switching screens. Changes save automatically.
 - Suggests existing tags while typing; search and tag filters include note contents.
 - Hides scrollbar chrome but keeps lists and editors scrollable; the text-size setting scales all app text.
+- Lets you choose from 14 built-in themes in Settings with live preview, or at the once-only first-launch prompt.
 - Keeps the three-dot menu at the top with only Recycle Bin and Delete All Notes.
 - Offers Markdown edit, split, and preview modes, formatting tools, find/replace, and list conversion.
 - Supports pinning, manual reorder, Trash, recovery drafts, JSON import/export, and full data-folder backup/restore.
@@ -15,7 +16,7 @@ TermiNote is a Windows 11 x64 desktop notes app with a dark terminal-style theme
 - Includes a CLI using the same Rust note core.
 - Keeps notes and settings local. Automatic update checks can be disabled in Settings.
 
-The app uses the established near-black, scanline, green-text, green-accent terminal theme. Rust handles the UI logic, storage, Markdown, CLI, and Windows lifecycle; no Flutter or Dart source remains.
+The app uses the established near-black, scanline, green-text, green-accent terminal theme as its default. Fourteen built-in themes (including Minimalist, Catppuccin, Nord, Tokyo Night, Dracula, Gruvbox Dark, Everforest, Rose Pine, Kanagawa, Monokai, Solarized Dark/Light, and OLED Black) can be picked in Settings with live preview, and a once-only first-launch prompt offers the same choice. Rust handles the UI logic, storage, Markdown, CLI, and Windows lifecycle; no Flutter or Dart source remains.
 
 ## Install
 
@@ -47,7 +48,7 @@ Push-Location src-tauri
 cargo tauri build --target x86_64-pc-windows-msvc --no-bundle
 cargo test --locked -p terminote --lib
 Pop-Location
-ISCC.exe /DAppVersion=0.8.7 installer\TermiNote.iss
+ISCC.exe /DAppVersion=0.8.8 installer\TermiNote.iss
 ```
 
 The release workflow publishes an Inno Setup installer and a separate portable ZIP. CI checks the core, WebAssembly UI, Windows build, updater safeguards, and packaging; the hosted Windows job installs the build and tests tray restore and Quit. See [QUALITY.md](QUALITY.md) for the verification boundary.

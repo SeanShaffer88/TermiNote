@@ -2,7 +2,14 @@
 
 All notable changes to TermiNote are recorded here.
 
-## Unreleased
+## 0.8.8 - 2026-12-05
+
+- Add a theme system: a Settings theme picker with live preview and a once-only
+  first-launch prompt offering the same choice with Skip.
+- Add 14 built-in themes: Terminal Green (default), Minimalist, Catppuccin,
+  Nord, Tokyo Night, Dracula, Gruvbox Dark, Everforest, Rose Pine, Kanagawa,
+  Monokai, Solarized Dark, Solarized Light, and OLED Black. Unknown or missing
+  theme values fall back to Terminal Green.
 
 ## 0.8.7 - 2026-12-05
 
