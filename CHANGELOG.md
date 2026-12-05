@@ -4,8 +4,12 @@ All notable changes to TermiNote are recorded here.
 
 ## Unreleased
 
-## 0.8.7 - 2026-12-01
+## 0.8.7 - 2026-12-05
 
+- Apply an explicit Content Security Policy to the packaged app and align the
+  Tauri config version with the workspace release.
+- New terminal-green theme: green text and green accent on the near-black
+  scanline background across the app, settings, and exported HTML.
 - Keep TermiNote open when unsaved edits cannot be preserved during Quit, update, or backup restore.
 - Report invalid settings and failed update checks instead of silently treating them as success.
 - Add headless tests for pending recovery-draft persistence.
