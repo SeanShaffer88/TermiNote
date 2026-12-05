@@ -2,7 +2,7 @@
 
 - Supported desktop target: Windows 11 x64 only.
 - App logic, UI components, storage, Markdown, CLI, and lifecycle code are Rust. The UI is Dioxus compiled to WebAssembly and hosted by Tauri; CSS is used for presentation. Do not reintroduce Flutter or Dart.
-- Preserve the established near-black scanline theme, green monospace text, and green accent unless the user requests a redesign.
+- Terminal Green (near-black scanline, green monospace text and accent) is the default theme unless the user requests a redesign. Themes are registered in `ui/src/theme.rs`, rendered via `:root[data-theme="id"]` blocks in `ui/assets/styles.css` that override the 16 shared CSS custom properties, and applied with live preview from Settings or the once-only first-launch prompt.
 - Hide scrollbar indicators without disabling list, settings, or editor scrolling.
 - Keep the three-dot menu at the top of the window with only Recycle Bin and Delete All Notes.
 - Apply the text-size setting to all app text, not only note bodies.

@@ -825,6 +825,8 @@ pub fn App() -> Element {
     let mut dragging_note = use_signal(|| None::<u64>);
     let pending_saves = use_signal(std::collections::HashMap::<u64, PendingSave>::new);
     let mut status = use_signal(|| "Loading notes…".to_string());
+    let mut preview_theme = use_signal(|| None::<String>);
+    let mut settings_loaded = use_signal(|| false);
 
     use_hook(|| {
         let mut close_dialog = close_prompt;
@@ -1078,6 +1080,7 @@ pub fn App() -> Element {
                     let check_updates = saved_settings.auto_update;
                     notes.set(loaded);
                     settings.set(saved_settings);
+                    settings_loaded.set(true);
                     status.set(if warnings.is_empty() {
                         format!("{count} notes loaded")
                     } else {
@@ -1092,6 +1095,20 @@ pub fn App() -> Element {
                 }
             }
         });
+    });
+
+    use_effect(move || {
+        let theme = preview_theme
+            .read()
+            .clone()
+            .unwrap_or_else(|| settings.read().theme.clone());
+        crate::theme::set_document_theme(crate::theme::resolve_theme(&theme));
+    });
+
+    use_effect(move || {
+        if !*show_settings.read() && preview_theme.read().is_some() {
+            preview_theme.set(None);
+        }
     });
 
     let all_tags = {
@@ -1133,6 +1150,16 @@ pub fn App() -> Element {
         .cloned()
         .collect();
     let sort = settings.read().sort;
+    let effective_theme = preview_theme
+        .read()
+        .clone()
+        .unwrap_or_else(|| settings.read().theme.clone());
+    let effective_theme =
+        crate::theme::resolve_theme(&effective_theme).to_string();
+    let theme_changed = preview_theme
+        .read()
+        .as_deref()
+        .is_some_and(|preview| preview != settings.read().theme.as_str());
     visible.sort_by(|left, right| {
         let pin_order = right.pinned.cmp(&left.pinned);
         if pin_order != std::cmp::Ordering::Equal {
@@ -1307,6 +1334,29 @@ pub fn App() -> Element {
 
             if *show_settings.read() {
                 section { class: "settings-panel",
+                    p { "Theme" }
+                    theme_picker {
+                        effective: effective_theme.clone(),
+                        preview_theme,
+                    }
+                    if theme_changed {
+                        div { class: "theme-actions",
+                            button {
+                                class: "cancel-button",
+                                onclick: move |_| preview_theme.set(None),
+                                "Revert"
+                            }
+                            button {
+                                class: "confirm-button",
+                                onclick: move |_| {
+                                    let chosen = preview_theme.read().clone().unwrap_or_default();
+                                    change_setting(settings, status, move |value| value.theme = chosen);
+                                },
+                                "Use this theme"
+                            }
+                        }
+                    }
+                    p { class: "settings-hint", "Click a theme to preview it live. Use this theme keeps it; leaving Settings without keeping it reverts." }
                     p { "Sort order" }
                     label { class: "setting-choice",
                         input {
@@ -2052,6 +2102,59 @@ pub fn App() -> Element {
                     }
                 }
             }
+            if *settings_loaded.read()
+                && !settings.read().theme_prompt_seen
+                && !*show_settings.read()
+                && recovery_note.read().is_none()
+            {
+                div { class: "confirm-backdrop",
+                    section { class: "confirm-dialog theme-dialog",
+                        h2 { "Choose a theme" }
+                        p { "Click any theme to preview it live, then keep the one you like." }
+                        theme_picker {
+                            effective: effective_theme.clone(),
+                            preview_theme,
+                        }
+                        div { class: "confirm-actions",
+                            button {
+                                class: "cancel-button",
+                                onclick: move |_| {
+                                    let mut updated = settings.read().clone();
+                                    updated.theme_prompt_seen = true;
+                                    settings.set(updated.clone());
+                                    spawn(async move {
+                                        status.set(match save_settings(&updated).await {
+                                            Ok(()) => "Settings saved".into(),
+                                            Err(_) => "Could not save settings".into(),
+                                        });
+                                    });
+                                },
+                                "Skip"
+                            }
+                            button {
+                                class: "confirm-button",
+                                onclick: move |_| {
+                                    let mut updated = settings.read().clone();
+                                    updated.theme = preview_theme
+                                        .read()
+                                        .clone()
+                                        .unwrap_or_else(|| updated.theme.clone());
+                                    updated.theme_prompt_seen = true;
+                                    settings.set(updated.clone());
+                                    preview_theme.set(None);
+                                    spawn(async move {
+                                        status.set(match save_settings(&updated).await {
+                                            Ok(()) => "Settings saved".into(),
+                                            Err(_) => "Could not save settings".into(),
+                                        });
+                                    });
+                                },
+                                "Use this theme"
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(action) = *confirm_action.read() {
                 div { class: "confirm-backdrop",
                     section { class: "confirm-dialog",
@@ -2156,6 +2259,34 @@ pub fn App() -> Element {
                                 },
                                 "Confirm"
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn theme_picker(effective: String, mut preview_theme: Signal<Option<String>>) -> Element {
+    rsx! {
+        div { class: "theme-grid",
+            for theme in crate::theme::THEMES {
+                {
+                    let id = theme.id;
+                    let label = theme.label;
+                    let swatch = theme.swatch;
+                    rsx! {
+                        button {
+                            key: "{id}",
+                            class: if effective == id { "theme-card selected" } else { "theme-card" },
+                            onclick: move |_| preview_theme.set(Some(id.to_string())),
+                            span { class: "swatches",
+                                span { class: "swatch", style: "background: {swatch[0]}" }
+                                span { class: "swatch", style: "background: {swatch[1]}" }
+                                span { class: "swatch", style: "background: {swatch[2]}" }
+                            }
+                            span { class: "theme-name", "{label}" }
                         }
                     }
                 }
