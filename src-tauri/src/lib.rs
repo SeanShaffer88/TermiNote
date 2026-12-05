@@ -298,6 +298,100 @@ fn duplicate_note(id: u64, state: State<'_, AppState>) -> Result<Option<Note>, S
 }
 
 #[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    fs::read_to_string(&path).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn write_text_file(path: String, contents: String) -> Result<(), String> {
+    fs::write(&path, contents).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn export_note_html(path: String, id: u64, state: State<'_, AppState>) -> Result<(), String> {
+    let note = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "The notebook is busy. Try again.".to_string())?;
+        let note = store.get(id).ok_or("Note not found")?;
+        note.clone()
+    };
+    let html = terminote_core::markdown::note_to_html(&note.title, &note.body);
+    fs::write(&path, html).map_err(|error| error.to_string())
+}
+
+fn quick_capture(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let result = match state.store.lock() {
+        Ok(mut store) => store
+            .add("Quick capture", "")
+            .map_err(|error| error.to_string()),
+        Err(_) => Err("The notebook is busy. Try again.".into()),
+    };
+    match result {
+        Ok(note) => {
+            let _ = app.emit("terminote-new-note", note.id);
+        }
+        Err(error) => {
+            let _ = app.emit(
+                "terminote-action-error",
+                format!("Could not create note: {error}"),
+            );
+        }
+    }
+    restore_window(app);
+}
+
+fn run_startup_maintenance(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let (retention_days, backup_days, keep, last_backup) = state
+        .settings
+        .lock()
+        .map(|settings| {
+            (
+                settings.trash_retention_days,
+                settings.auto_backup_days,
+                settings.auto_backup_keep,
+                settings.last_auto_backup,
+            )
+        })
+        .unwrap_or((0, 0, 5, 0));
+    if retention_days > 0 {
+        if let Ok(mut store) = state.store.lock() {
+            match store.purge_expired_trash(retention_days) {
+                Ok(count) if count > 0 => {
+                    record_tray_test_event(&format!("maintenance:purged-{count}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    let now = terminote_core::now_seconds();
+    if !terminote_core::due_for_backup(last_backup, now, backup_days) {
+        return;
+    }
+    let auto_dir = state.data_dir.join("backups").join("auto");
+    if std::fs::create_dir_all(&auto_dir).is_err() {
+        return;
+    }
+    let target = auto_dir.join(format!("TermiNote-auto-{now}"));
+    match terminote_core::backup_data(&state.data_dir, &target) {
+        Ok(_) => {
+            let _ = terminote_core::prune_backups(&auto_dir, keep.max(1) as usize);
+            if let Ok(mut settings) = state.settings.lock() {
+                settings.last_auto_backup = now;
+                let _ = settings.save(&state.data_dir);
+            }
+            record_tray_test_event("maintenance:auto-backup-ok");
+        }
+        Err(error) => {
+            record_tray_test_event(&format!("maintenance:auto-backup-error:{error}"));
+        }
+    }
+}
+
+#[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> {
     let settings = state
         .settings
@@ -650,6 +744,17 @@ pub fn run() {
             }
         }))
         .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_shortcuts(["ctrl+alt+n"])
+                .expect("the global quick-capture shortcut is valid")
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        quick_capture(app);
+                    }
+                })
+                .build(),
+        )
+        .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::SIZE
@@ -713,6 +818,8 @@ pub fn run() {
                 }
             }
             install_tray(app)?;
+            let maintenance = app.handle().clone();
+            std::thread::spawn(move || run_startup_maintenance(maintenance));
             if let Some(window) = app.get_webview_window("main") {
                 let app_handle = app.handle().clone();
                 let event_window = window.clone();
@@ -788,7 +895,10 @@ pub fn run() {
             mark_ui_ready,
             resolve_close_request,
             install_update,
-            start_update_check
+            start_update_check,
+            read_text_file,
+            write_text_file,
+            export_note_html
         ])
         .run(tauri::generate_context!())
         .expect("error while running TermiNote");

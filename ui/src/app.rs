@@ -3,7 +3,11 @@
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use serde::{Deserialize, Serialize};
-use terminote_core::{AppSettings, ImportResult, Note, SortMode, markdown::MarkdownFormat};
+use terminote_core::{
+    AppSettings, CustomTheme, ImportResult, Note, NoteTemplate, SortMode,
+    markdown::MarkdownFormat,
+    search::{matches_query, parse_query, relevance},
+};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
@@ -60,6 +64,18 @@ struct PathArgs<'a> {
 struct RenameTagArgs<'a> {
     old: &'a str,
     new: &'a str,
+}
+
+#[derive(Serialize)]
+struct ExportTextArgs<'a> {
+    path: &'a str,
+    contents: &'a str,
+}
+
+#[derive(Serialize)]
+struct ExportNoteArgs<'a> {
+    path: &'a str,
+    id: u64,
 }
 
 #[derive(Serialize)]
@@ -122,6 +138,24 @@ async fn delete_tag(tag: &str) -> Result<usize, String> {
         serde_wasm_bindgen::to_value(&TagArgs { tag }).map_err(|error| error.to_string())?;
     let value = tauri_invoke("delete_tag", args).await;
     serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
+}
+
+async fn read_text_file(path: &str) -> Result<String, String> {
+    invoke_path::<String>("read_text_file", path).await
+}
+
+async fn write_text_file(path: &str, contents: &str) -> Result<(), String> {
+    let args = serde_wasm_bindgen::to_value(&ExportTextArgs { path, contents })
+        .map_err(|error| error.to_string())?;
+    let value = tauri_invoke("write_text_file", args).await;
+    serde_wasm_bindgen::from_value::<()>(value).map_err(|error| error.to_string())
+}
+
+async fn export_note_html(path: &str, id: u64) -> Result<(), String> {
+    let args = serde_wasm_bindgen::to_value(&ExportNoteArgs { path, id })
+        .map_err(|error| error.to_string())?;
+    let value = tauri_invoke("export_note_html", args).await;
+    serde_wasm_bindgen::from_value::<()>(value).map_err(|error| error.to_string())
 }
 
 async fn set_note_pinned(id: u64, pinned: bool) -> Result<bool, String> {
@@ -827,6 +861,16 @@ pub fn App() -> Element {
     let mut status = use_signal(|| "Loading notes…".to_string());
     let mut preview_theme = use_signal(|| None::<String>);
     let mut settings_loaded = use_signal(|| false);
+    let mut show_palette = use_signal(|| false);
+    let mut palette_query = use_signal(String::new);
+    let mut palette_index = use_signal(|| 0usize);
+    let mut show_shortcuts = use_signal(|| false);
+    let mut show_whats_new = use_signal(|| None::<String>);
+    let mut show_template_picker = use_signal(|| false);
+    let mut note_export_path = use_signal(String::new);
+    let mut theme_file_path = use_signal(String::new);
+    let mut template_name = use_signal(String::new);
+    let mut template_body = use_signal(String::new);
 
     use_hook(|| {
         let mut close_dialog = close_prompt;
@@ -936,6 +980,10 @@ pub fn App() -> Element {
         let mut active = active_note;
         let mut message = status;
         let mut confirmation = confirm_action;
+        let mut palette_view = show_palette;
+        let mut palette_input = palette_query;
+        let mut palette_pos = palette_index;
+        let mut shortcuts_view = show_shortcuts;
         let mut settings_view = show_settings;
         let mut trash_view = show_trash;
         let mut search_view = show_search;
@@ -1011,6 +1059,22 @@ pub fn App() -> Element {
                         let _ = input.focus();
                     }
                 });
+            } else if control && key == "k" {
+                event.prevent_default();
+                palette_view.set(true);
+                palette_input.set(String::new());
+                palette_pos.set(0);
+                let document = search_document.clone();
+                spawn(async move {
+                    TimeoutFuture::new(25).await;
+                    if let Some(input) = document
+                        .as_ref()
+                        .and_then(|document| document.get_element_by_id("palette-input"))
+                        .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())
+                    {
+                        let _ = input.focus();
+                    }
+                });
             } else if key == "f5" {
                 let current_note = active.read().clone();
                 if let Some(mut note) = current_note {
@@ -1027,7 +1091,11 @@ pub fn App() -> Element {
                     queue_note_save(pending_queue, note_list, message, note);
                 }
             } else if key == "escape" {
-                if *find_panel.read() {
+                if *palette_view.read() {
+                    palette_view.set(false);
+                } else if *shortcuts_view.read() {
+                    shortcuts_view.set(false);
+                } else if *find_panel.read() {
                     find_panel.set(false);
                     replace_panel.set(false);
                 } else {
@@ -1102,7 +1170,39 @@ pub fn App() -> Element {
             .read()
             .clone()
             .unwrap_or_else(|| settings.read().theme.clone());
-        crate::theme::set_document_theme(crate::theme::resolve_theme(&theme));
+        let builtin = crate::theme::resolve_theme(&theme);
+        if !theme.is_empty() && builtin == theme {
+            crate::theme::clear_custom_vars();
+            crate::theme::set_document_theme(builtin);
+        } else if let Some(custom) = settings
+            .read()
+            .custom_themes
+            .iter()
+            .find(|candidate| candidate.name == theme)
+            .cloned()
+        {
+            crate::theme::remove_document_theme();
+            crate::theme::apply_custom_vars(&custom.vars);
+        } else {
+            crate::theme::clear_custom_vars();
+            crate::theme::set_document_theme(crate::theme::DEFAULT_THEME);
+        }
+    });
+
+    use_effect(move || {
+        if !*settings_loaded.read() {
+            return;
+        }
+        let current = env!("CARGO_PKG_VERSION");
+        if settings.read().last_seen_version.as_str() == current {
+            return;
+        }
+        match terminote_core::whats_new() {
+            Some(text) => show_whats_new.set(Some(text)),
+            None => change_setting(settings, status, move |value| {
+                value.last_seen_version = current.to_string();
+            }),
+        }
     });
 
     use_effect(move || {
@@ -1130,22 +1230,19 @@ pub fn App() -> Element {
             )
         })
         .collect();
-    let search = query.read().to_lowercase();
+    let parsed_query = parse_query(&query.read());
     let tag_filter = selected_tag.read().clone();
     let mut visible: Vec<Note> = notes
         .read()
         .iter()
+        .filter(|note| matches_query(note, &parsed_query))
         .filter(|note| {
-            let matches_search = search.is_empty()
-                || note.title.to_lowercase().contains(&search)
-                || note.body.to_lowercase().contains(&search)
-                || note.tags.iter().any(|tag| tag.contains(&search));
             let matches_tag = match tag_filter.as_deref() {
                 Some("") => note.tags.is_empty(),
                 Some(tag) => note.tags.iter().any(|value| value == tag),
                 None => true,
             };
-            matches_search && matches_tag
+            matches_tag
         })
         .cloned()
         .collect();
@@ -1172,6 +1269,42 @@ pub fn App() -> Element {
             SortMode::Manual => left.order.cmp(&right.order),
         }
     });
+    if !parsed_query.is_empty() && sort != SortMode::Manual {
+        visible.sort_by(|left, right| {
+            relevance(right, &parsed_query)
+                .cmp(&relevance(left, &parsed_query))
+                .then(right.modified.cmp(&left.modified))
+        });
+    }
+
+    let palette_items = {
+        let text = palette_query.read().to_lowercase();
+        let mut items: Vec<PaletteItem> = Vec::new();
+        let actions = [
+            ("New note", PaletteAction::NewNote),
+            ("New to-do list", PaletteAction::NewTodo),
+            ("Toggle preview mode", PaletteAction::TogglePreview),
+            ("Open settings", PaletteAction::Settings),
+            ("Open Recycle Bin", PaletteAction::Trash),
+            ("Keyboard shortcuts", PaletteAction::Shortcuts),
+        ];
+        for (label, kind) in actions {
+            if fuzzy_match(&text, label) {
+                items.push(PaletteItem::Action { kind, label: label.to_string() });
+            }
+        }
+        for note in notes.read().iter() {
+            if fuzzy_match(&text, &note.title) {
+                items.push(PaletteItem::Note { id: note.id, title: note.title.clone() });
+            }
+            if items.len() >= 30 {
+                break;
+            }
+        }
+        items
+    };
+    let app_version = env!("CARGO_PKG_VERSION");
+    let palette_items_for_keys = palette_items.clone();
 
     rsx! {
         link { rel: "stylesheet", href: CSS }
@@ -1267,6 +1400,24 @@ pub fn App() -> Element {
                                 class: "menu-item",
                                 onclick: move |_| {
                                     show_menu.set(false);
+                                    show_palette.set(true);
+                                    palette_query.set(String::new());
+                                    palette_index.set(0);
+                                },
+                                "⌘  Command palette"
+                            }
+                            button {
+                                class: "menu-item",
+                                onclick: move |_| {
+                                    show_menu.set(false);
+                                    show_shortcuts.set(true);
+                                },
+                                "⌨  Keyboard shortcuts"
+                            }
+                            button {
+                                class: "menu-item",
+                                onclick: move |_| {
+                                    show_menu.set(false);
                                     confirm_action.set(Some(ConfirmAction::DeleteAll));
                                 },
                                 "▧  Delete All Notes"
@@ -1314,14 +1465,20 @@ pub fn App() -> Element {
               div { class: "command-row",
                 button {
                     class: "command",
-                    onclick: move |_| async move {
-                        match add_note("Untitled note", "").await {
-                            Ok(note) => {
-                                notes.write().insert(0, note.clone());
-                                active_note.set(Some(note));
-                                status.set("Saved".into());
-                            }
-                            Err(error) => status.set(format!("Could not add note: {error}")),
+                    onclick: move |_| {
+                        if !settings.read().templates.is_empty() {
+                            show_template_picker.set(true);
+                        } else {
+                            spawn(async move {
+                                match add_note("Untitled note", "").await {
+                                    Ok(note) => {
+                                        notes.write().insert(0, note.clone());
+                                        active_note.set(Some(note));
+                                        status.set("Saved".into());
+                                    }
+                                    Err(error) => status.set(format!("Could not add note: {error}")),
+                                }
+                            });
                         }
                     },
                     span { class: "command-icon", "+" }
@@ -1357,6 +1514,99 @@ pub fn App() -> Element {
                         }
                     }
                     p { class: "settings-hint", "Click a theme to preview it live. Use this theme keeps it; leaving Settings without keeping it reverts." }
+                    p { "Custom themes" }
+                    if settings.read().custom_themes.is_empty() {
+                        p { class: "settings-hint", "Import a theme JSON file to add your own." }
+                    }
+                    for custom in settings.read().custom_themes.clone() {
+                        { let custom = custom.clone(); let use_name = custom.name.clone(); let delete_name = custom.name.clone(); rsx! {
+                            div { class: "managed-tag", key: "{custom.name}",
+                                span { "{custom.name}" }
+                                button {
+                                    class: "cancel-button",
+                                    onclick: move |_| {
+                                        let name = use_name.clone();
+                                        change_setting(settings, status, move |value| value.theme = name);
+                                    },
+                                    "Use"
+                                }
+                                button {
+                                    class: "delete-button",
+                                    onclick: move |_| {
+                                        let name = delete_name.clone();
+                                        change_setting(settings, status, move |value| {
+                                            value.custom_themes.retain(|theme| theme.name != name);
+                                            if value.theme == name {
+                                                value.theme = crate::theme::DEFAULT_THEME.to_string();
+                                            }
+                                        });
+                                    },
+                                    "\u{00d7}"
+                                }
+                            }
+                        } }
+                    }
+                    div { class: "theme-io",
+                        input {
+                            class: "editor-title path-input",
+                            value: "{theme_file_path}",
+                            placeholder: "Theme JSON file path",
+                            oninput: move |event| theme_file_path.set(event.value())
+                        }
+                        button {
+                            class: "cancel-button",
+                            onclick: {
+                                let source_theme = effective_theme.clone();
+                                move |_| {
+                                    let source_theme = source_theme.clone();
+                                    async move {
+                                let path = theme_file_path.read().trim().to_string();
+                                if path.is_empty() {
+                                    status.set("Enter a theme file path".into());
+                                } else {
+                                    let theme = CustomTheme {
+                                        name: source_theme,
+                                        vars: crate::theme::current_theme_vars(),
+                                    };
+                                    match serde_json::to_string_pretty(&theme) {
+                                        Ok(json) => match write_text_file(&path, &json).await {
+                                            Ok(()) => status.set("Theme exported".into()),
+                                            Err(error) => status.set(format!("Could not export theme: {error}")),
+                                        },
+                                        Err(error) => status.set(format!("Could not encode theme: {error}")),
+                                    }
+                                }
+                                    }
+                                }
+                            },
+                            "Export current theme"
+                        }
+                        button {
+                            class: "cancel-button",
+                            onclick: move |_| async move {
+                                let path = theme_file_path.read().trim().to_string();
+                                if path.is_empty() {
+                                    status.set("Enter a theme file path".into());
+                                } else {
+                                    match read_text_file(&path).await {
+                                        Ok(text) => match serde_json::from_str::<CustomTheme>(&text) {
+                                            Ok(theme) => {
+                                                let name = theme.name.clone();
+                                                change_setting(settings, status, move |value| {
+                                                    value.custom_themes.retain(|theme| theme.name != name);
+                                                    value.custom_themes.push(theme);
+                                                    value.theme = name;
+                                                });
+                                            }
+                                            Err(error) => status.set(format!("Not a valid theme file: {error}")),
+                                        },
+                                        Err(error) => status.set(format!("Could not read theme file: {error}")),
+                                    }
+                                }
+                            },
+                            "Import theme"
+                        }
+                    }
                     p { "Sort order" }
                     label { class: "setting-choice",
                         input {
@@ -1502,6 +1752,89 @@ pub fn App() -> Element {
                         }
                     }
 
+                    p { "Automatic backups" }
+                    div { class: "setting-choice setting-toggle",
+                        span { "Back up every (days, 0 = off)" }
+                        input {
+                            class: "number-input",
+                            r#type: "number",
+                            min: "0",
+                            max: "365",
+                            value: "{settings.read().auto_backup_days}",
+                            onchange: move |event| {
+                                let days: u32 = event.value().parse().unwrap_or(0);
+                                change_setting(settings, status, move |value| value.auto_backup_days = days);
+                            }
+                        }
+                    }
+                    div { class: "setting-choice setting-toggle",
+                        span { "Keep last backups" }
+                        input {
+                            class: "number-input",
+                            r#type: "number",
+                            min: "1",
+                            max: "52",
+                            value: "{settings.read().auto_backup_keep.max(1)}",
+                            onchange: move |event| {
+                                let keep: u32 = event.value().parse::<u32>().unwrap_or(5).max(1);
+                                change_setting(settings, status, move |value| value.auto_backup_keep = keep);
+                            }
+                        }
+                    }
+                    p { class: "settings-hint", "Automatic backups are written to the data folder's backups/auto directory when the app starts." }
+                    p { "Note templates" }
+                    if settings.read().templates.is_empty() {
+                        p { class: "settings-hint", "No templates yet. New notes start blank." }
+                    }
+                    for template in settings.read().templates.clone() {
+                        { let template = template.clone(); rsx! {
+                            div { class: "managed-tag", key: "{template.name}",
+                                span { "{template.name}" }
+                                button {
+                                    class: "delete-button",
+                                    title: "Delete template",
+                                    onclick: move |_| {
+                                        let name = template.name.clone();
+                                        change_setting(settings, status, move |value| {
+                                            value.templates.retain(|template| template.name != name);
+                                        });
+                                    },
+                                    "\u{00d7}"
+                                }
+                            }
+                        } }
+                    }
+                    div { class: "theme-io",
+                        input {
+                            class: "editor-title path-input",
+                            value: "{template_name}",
+                            placeholder: "Template name",
+                            oninput: move |event| template_name.set(event.value())
+                        }
+                        textarea {
+                            class: "template-body-input",
+                            value: "{template_body}",
+                            placeholder: "Template body (Markdown)\u{2026}",
+                            oninput: move |event| template_body.set(event.value())
+                        }
+                        button {
+                            class: "cancel-button",
+                            onclick: move |_| {
+                                let name = template_name.read().trim().to_string();
+                                let body = template_body.read().clone();
+                                if name.is_empty() {
+                                    status.set("Enter a template name".into());
+                                } else {
+                                    change_setting(settings, status, move |value| {
+                                        value.templates.push(NoteTemplate { name, body });
+                                    });
+                                    template_name.set(String::new());
+                                    template_body.set(String::new());
+                                }
+                            },
+                            "Add template"
+                        }
+                    }
                     p { "Updates" }
                     div { class: "setting-choice setting-toggle",
                         span { "Install updates automatically" }
@@ -1509,6 +1842,21 @@ pub fn App() -> Element {
                             class: if settings.read().auto_update { "toggle on" } else { "toggle" },
                             onclick: move |_| change_setting(settings, status, |value| value.auto_update = !value.auto_update),
                             if settings.read().auto_update { "ON" } else { "OFF" }
+                        }
+                    }
+                    p { "Trash" }
+                    label { class: "setting-choice setting-toggle",
+                        span { "Empty Trash after days (0 = never)" }
+                        input {
+                            class: "number-input",
+                            r#type: "number",
+                            min: "0",
+                            max: "365",
+                            value: "{settings.read().trash_retention_days}",
+                            onchange: move |event| {
+                                let days: u32 = event.value().parse().unwrap_or(0);
+                                change_setting(settings, status, move |value| value.trash_retention_days = days);
+                            }
                         }
                     }
                     p { "Backups" }
@@ -1788,6 +2136,11 @@ pub fn App() -> Element {
                                             let tags_status = status;
                                             let body_status = status;
                                             let preview_html = terminote_core::markdown::markdown_html(&note.body);
+                                            let note_html_for_export = terminote_core::markdown::note_to_html(&note.title, &note.body);
+                                            let backlink_titles: Vec<String> = terminote_core::backlinks(&notes.read(), &note.title)
+                                                .into_iter()
+                                                .map(|linked| linked.title.clone())
+                                                .collect();
                                             let mode = *editor_mode.read();
                                             let find_text = find_query.read().clone();
                                             let replace_text = replace_query.read().clone();
@@ -1921,6 +2274,39 @@ pub fn App() -> Element {
                                                             },
                                                             "FIND"
                                                         }
+                                                        button {
+                                                            class: "format-button",
+                                                            title: "Print this note",
+                                                            onclick: move |_| {
+                                                                let html = note_html_for_export.clone();
+                                                                spawn(async move { print_html(html); });
+                                                            },
+                                                            "PRINT"
+                                                        }
+                                                        button {
+                                                            class: "format-button",
+                                                            title: "Export this note as HTML",
+                                                            onclick: move |_| async move {
+                                                                let path = note_export_path.read().trim().to_string();
+                                                                if path.is_empty() {
+                                                                    status.set("Enter an export file path first".into());
+                                                                } else {
+                                                                    match export_note_html(&path, id).await {
+                                                                        Ok(()) => status.set("Note exported as HTML".into()),
+                                                                        Err(error) => status.set(format!("Could not export note: {error}")),
+                                                                    }
+                                                                }
+                                                            },
+                                                            "HTML"
+                                                        }
+                                                    }
+                                                    div { class: "note-export-row",
+                                                        input {
+                                                            class: "editor-title path-input",
+                                                            value: "{note_export_path}",
+                                                            placeholder: "Export file path (\\note.html)",
+                                                            oninput: move |event| note_export_path.set(event.value())
+                                                        }
                                                     }
                                                     div { class: if mode == EditorMode::Split { "editor-content split" } else { "editor-content" },
                                                         if mode != EditorMode::Preview {
@@ -1948,6 +2334,14 @@ pub fn App() -> Element {
                                                         }
                                                         if mode != EditorMode::Edit {
                                                             div { class: "markdown-preview", dangerous_inner_html: preview_html }
+                                                        }
+                                                    }
+                                                    if !backlink_titles.is_empty() {
+                                                        div { class: "backlinks",
+                                                            span { class: "backlinks-title", "Linked from:" }
+                                                            for title in backlink_titles.clone() {
+                                                                span { class: "backlink", key: "{title}", "{title}" }
+                                                            }
                                                         }
                                                     }
                                                     div { class: "editor-footer",
@@ -1993,6 +2387,176 @@ pub fn App() -> Element {
                         }
                     },
                     "+"
+                }
+            }
+            if *show_palette.read() {
+                div { class: "confirm-backdrop",
+                    section { class: "confirm-dialog palette-dialog",
+                        input {
+                            id: "palette-input",
+                            class: "palette-input",
+                            placeholder: "Jump to a note or run a command\u{2026}",
+                            value: "{palette_query}",
+                            oninput: move |event| {
+                                palette_query.set(event.value());
+                                palette_index.set(0);
+                            },
+                            onkeydown: move |event| {
+                                let items = palette_items_for_keys.clone();
+                                match event.key() {
+                                    Key::ArrowDown => {
+                                        event.prevent_default();
+                                        let max = items.len().saturating_sub(1);
+                                        let current = *palette_index.read();
+                                        palette_index.set((current + 1).min(max));
+                                    }
+                                    Key::ArrowUp => {
+                                        event.prevent_default();
+                                        let current = *palette_index.read();
+                                        palette_index.set(current.saturating_sub(1));
+                                    }
+                                    Key::Enter => {
+                                        event.prevent_default();
+                                        if let Some(item) = items.get(*palette_index.read()).cloned() {
+                                            show_palette.set(false);
+                                            palette_query.set(String::new());
+                                            spawn(run_palette_item(item, notes, active_note, status, show_settings, show_trash, show_shortcuts, editor_mode, trash));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        div { class: "palette-list",
+                            if palette_items.is_empty() {
+                                p { class: "settings-hint", "No matches" }
+                            }
+                            for (position, item) in palette_items.iter().enumerate() {
+                                { let item = item.clone(); let selected = position == *palette_index.read(); rsx! {
+                                    button {
+                                        key: "{position}-{palette_item_label(&item)}",
+                                        class: if selected { "palette-item selected" } else { "palette-item" },
+                                        onclick: move |_| {
+                                            show_palette.set(false);
+                                            palette_query.set(String::new());
+                                            spawn(run_palette_item(item.clone(), notes, active_note, status, show_settings, show_trash, show_shortcuts, editor_mode, trash));
+                                        },
+                                        "{palette_item_label(&item)}"
+                                    }
+                                } }
+                            }
+                        }
+                    }
+                }
+            }
+            if *show_template_picker.read() {
+                div { class: "confirm-backdrop",
+                    section { class: "confirm-dialog",
+                        h2 { "Start a new note" }
+                        div { class: "template-list",
+                            button {
+                                class: "template-row",
+                                onclick: move |_| {
+                                    show_template_picker.set(false);
+                                    spawn(async move {
+                                        match add_note("Untitled note", "").await {
+                                            Ok(note) => {
+                                                notes.write().insert(0, note.clone());
+                                                active_note.set(Some(note));
+                                                status.set("Saved".into());
+                                            }
+                                            Err(error) => status.set(format!("Could not add note: {error}")),
+                                        }
+                                    });
+                                },
+                                "Blank note"
+                            }
+                            for template in settings.read().templates.clone() {
+                                { let template = template.clone(); rsx! {
+                                    button {
+                                        class: "template-row",
+                                        key: "{template.name}",
+                                        onclick: move |_| {
+                                            show_template_picker.set(false);
+                                            let template = template.clone();
+                                            spawn(async move {
+                                                match add_note(&template.name, &template.body).await {
+                                                    Ok(note) => {
+                                                        notes.write().insert(0, note.clone());
+                                                        active_note.set(Some(note));
+                                                        status.set("Saved".into());
+                                                    }
+                                                    Err(error) => status.set(format!("Could not add note: {error}")),
+                                                }
+                                            });
+                                        },
+                                        "{template.name}"
+                                    }
+                                } }
+                            }
+                        }
+                        div { class: "confirm-actions",
+                            button {
+                                class: "cancel-button",
+                                onclick: move |_| show_template_picker.set(false),
+                                "Cancel"
+                            }
+                        }
+                    }
+                }
+            }
+            if *show_shortcuts.read() {
+                div { class: "confirm-backdrop",
+                    section { class: "confirm-dialog",
+                        h2 { "Keyboard shortcuts" }
+                        div { class: "shortcut-list",
+                            for (keys, description) in [
+                                ("Ctrl+K", "Command palette"),
+                                ("Ctrl+N", "New note"),
+                                ("Ctrl+Shift+N", "New to-do list"),
+                                ("Ctrl+F", "Find in note, or search the list"),
+                                ("Ctrl+H", "Find and replace"),
+                                ("F5", "Insert timestamp"),
+                                ("Ctrl+Shift+D", "Delete all notes"),
+                                ("Esc", "Close dialog or note"),
+                            ] {
+                                { let keys = keys.to_string(); let description = description.to_string(); rsx! {
+                                    div { class: "shortcut-row", key: "{keys}",
+                                        span { class: "shortcut-key", "{keys}" }
+                                        span { "{description}" }
+                                    }
+                                } }
+                            }
+                        }
+                        div { class: "confirm-actions",
+                            button {
+                                class: "cancel-button",
+                                onclick: move |_| show_shortcuts.set(false),
+                                "Close"
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(text) = show_whats_new.read().clone() {
+                div { class: "confirm-backdrop",
+                    section { class: "confirm-dialog",
+                        h2 { "What's new in {app_version}" }
+                        div { class: "markdown-preview whats-new", dangerous_inner_html: terminote_core::markdown::markdown_html(&text) }
+                        div { class: "confirm-actions",
+                            button {
+                                class: "confirm-button",
+                                onclick: move |_| {
+                                    show_whats_new.set(None);
+                                    let current = env!("CARGO_PKG_VERSION");
+                                    change_setting(settings, status, move |value| {
+                                        value.last_seen_version = current.to_string();
+                                    });
+                                },
+                                "Got it"
+                            }
+                        }
+                    }
                 }
             }
             if *close_prompt.read() {
@@ -2292,5 +2856,140 @@ fn theme_picker(effective: String, mut preview_theme: Signal<Option<String>>) ->
                 }
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PaletteAction {
+    NewNote,
+    NewTodo,
+    TogglePreview,
+    Settings,
+    Trash,
+    Shortcuts,
+}
+
+#[derive(Clone)]
+enum PaletteItem {
+    Note { id: u64, title: String },
+    Action { kind: PaletteAction, label: String },
+}
+
+fn palette_item_label(item: &PaletteItem) -> String {
+    match item {
+        PaletteItem::Note { title, .. } => title.clone(),
+        PaletteItem::Action { label, .. } => label.clone(),
+    }
+}
+
+fn fuzzy_match(query: &str, label: &str) -> bool {
+    let label = label.to_lowercase();
+    query.split_whitespace().all(|token| {
+        let mut wanted = token.chars();
+        let Some(mut current) = wanted.next() else {
+            return true;
+        };
+        for character in label.chars() {
+            if character == current {
+                current = match wanted.next() {
+                    Some(next) => next,
+                    None => return true,
+                };
+            }
+        }
+        false
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_palette_item(
+    item: PaletteItem,
+    mut notes: Signal<Vec<Note>>,
+    mut active: Signal<Option<Note>>,
+    mut status: Signal<String>,
+    mut show_settings: Signal<bool>,
+    mut show_trash: Signal<bool>,
+    mut show_shortcuts: Signal<bool>,
+    mut editor_mode: Signal<EditorMode>,
+    mut trash: Signal<Vec<Note>>,
+) {
+    match item {
+        PaletteItem::Note { id, .. } => {
+            if let Some(note) = notes.read().iter().find(|note| note.id == id).cloned() {
+                show_settings.set(false);
+                show_trash.set(false);
+                active.set(Some(note));
+            } else {
+                status.set("That note no longer exists".into());
+            }
+        }
+        PaletteItem::Action { kind, .. } => match kind {
+            PaletteAction::NewNote => match add_note("Untitled note", "").await {
+                Ok(note) => {
+                    notes.write().insert(0, note.clone());
+                    active.set(Some(note));
+                    status.set("Saved".into());
+                }
+                Err(error) => status.set(format!("Could not add note: {error}")),
+            },
+            PaletteAction::NewTodo => match add_note("To-Do List", "- [ ] ").await {
+                Ok(note) => {
+                    notes.write().insert(0, note.clone());
+                    active.set(Some(note));
+                    status.set("Saved".into());
+                }
+                Err(error) => status.set(format!("Could not add list: {error}")),
+            },
+            PaletteAction::TogglePreview => {
+                editor_mode.set(if *editor_mode.read() == EditorMode::Preview {
+                    EditorMode::Edit
+                } else {
+                    EditorMode::Preview
+                });
+            }
+            PaletteAction::Settings => {
+                show_settings.set(true);
+                show_trash.set(false);
+            }
+            PaletteAction::Trash => match load_trash().await {
+                Ok(items) => {
+                    trash.set(items);
+                    show_settings.set(false);
+                    show_trash.set(true);
+                }
+                Err(error) => status.set(format!("Could not open Trash: {error}")),
+            },
+            PaletteAction::Shortcuts => show_shortcuts.set(true),
+        },
+    }
+}
+
+fn print_html(html: String) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Some(body) = document.body() else {
+        return;
+    };
+    let Ok(element) = document.create_element("iframe") else {
+        return;
+    };
+    let iframe: web_sys::HtmlIFrameElement = element.unchecked_into();
+    let _ = iframe.set_attribute(
+        "style",
+        "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;visibility:hidden;",
+    );
+    iframe.set_srcdoc(&html);
+    if body.append_child(&iframe).is_ok() {
+        spawn(async move {
+            TimeoutFuture::new(400).await;
+            if let Some(window) = iframe.content_window() {
+                let _ = window.print();
+            }
+            TimeoutFuture::new(400).await;
+            if let Some(parent) = iframe.parent_element() {
+                let _ = parent.remove_child(&iframe.unchecked_ref());
+            }
+        });
     }
 }

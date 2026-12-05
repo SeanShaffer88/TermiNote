@@ -1,6 +1,30 @@
 //! Theme registry shared by the settings picker and the first-launch prompt.
 
+use std::collections::BTreeMap;
+
+use wasm_bindgen::JsCast;
+
 pub const DEFAULT_THEME: &str = "terminal-green";
+
+/// Every CSS custom property a theme (built-in or custom) may override.
+pub const THEME_VARS: [&str; 16] = [
+    "--bg",
+    "--surface",
+    "--surface-alt",
+    "--border",
+    "--card-border",
+    "--accent",
+    "--accent-soft",
+    "--bright",
+    "--dim",
+    "--muted",
+    "--tag",
+    "--text",
+    "--on-accent",
+    "--panel-grad-a",
+    "--panel-grad-b",
+    "--scanline",
+];
 
 pub struct ThemeDef {
     pub id: &'static str,
@@ -90,10 +114,70 @@ pub fn resolve_theme(id: &str) -> &'static str {
 }
 
 pub fn set_document_theme(theme: &str) {
-    if let Some(element) = web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| document.document_element())
-    {
+    if let Some(element) = document_element() {
         let _ = element.set_attribute("data-theme", theme);
     }
+}
+
+fn document_element() -> Option<web_sys::Element> {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element())
+}
+
+pub fn clear_custom_vars() {
+    if let Some(element) = document_element() {
+        let Some(html) = element.dyn_ref::<web_sys::HtmlElement>() else {
+            return;
+        };
+        let style = html.style();
+        for name in THEME_VARS {
+            let _ = style.remove_property(name);
+        }
+    }
+}
+
+pub fn apply_custom_vars(vars: &BTreeMap<String, String>) {
+    if let Some(element) = document_element() {
+        let Some(html) = element.dyn_ref::<web_sys::HtmlElement>() else {
+            return;
+        };
+        let style = html.style();
+        for name in THEME_VARS {
+            match vars.get(name) {
+                Some(value) => {
+                    let _ = style.set_property(name, value);
+                }
+                None => {
+                    let _ = style.remove_property(name);
+                }
+            }
+        }
+    }
+}
+
+pub fn remove_document_theme() {
+    if let Some(element) = document_element() {
+        let _ = element.remove_attribute("data-theme");
+    }
+}
+
+pub fn current_theme_vars() -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    let Some(window) = web_sys::window() else {
+        return vars;
+    };
+    let element = document_element();
+    if let Some(element) = element.as_ref() {
+        if let Ok(Some(style)) = window.get_computed_style(element) {
+            for name in THEME_VARS {
+                if let Ok(value) = style.get_property_value(name) {
+                    if !value.is_empty() {
+                        vars.insert(name.to_string(), value);
+                    }
+                }
+            }
+        }
+    }
+    vars
 }

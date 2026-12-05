@@ -363,7 +363,7 @@ pub fn markdown_html(text: &str) -> String {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
-    let parser = Parser::new_ext(text, options).map(|event| match event {
+    let parser = highlight_code(Parser::new_ext(text, options).map(|event| match event {
         Event::Start(Tag::Image { .. }) => {
             Event::Html(CowStr::from("<span class=\"img\">[Image: "))
         }
@@ -381,10 +381,288 @@ pub fn markdown_html(text: &str) -> String {
         }),
         Event::Html(value) | Event::InlineHtml(value) => Event::Text(value),
         other => other,
-    });
+    }));
     let mut output = String::new();
     html::push_html(&mut output, parser);
+    apply_wiki_links_html(&mut output);
     output
+}
+
+/// Replace `[[target]]` occurrences with wiki-link spans in the final HTML,
+/// skipping code blocks and anything inside tags (text is already escaped).
+fn apply_wiki_links_html(output: &mut String) {
+    let original = std::mem::take(output);
+    let bytes = original.as_bytes();
+    let mut result = String::with_capacity(original.len());
+    let mut index = 0;
+    let mut in_tag = false;
+    let mut in_pre = false;
+    while index < bytes.len() {
+        let rest = &original[index..];
+        if rest.starts_with('<') {
+            in_tag = true;
+            if rest.starts_with("<pre") {
+                in_pre = true;
+            }
+            result.push('<');
+            index += 1;
+            continue;
+        }
+        if in_tag {
+            if rest.starts_with('>') {
+                in_tag = false;
+            }
+            result.push(rest.as_bytes()[0] as char);
+            index += 1;
+            continue;
+        }
+        if in_pre {
+            if rest.starts_with("</pre>") {
+                in_pre = false;
+                result.push_str("</pre>");
+                index += 6;
+            } else {
+                result.push_str(&char_at(&original, index));
+                index += char_len(bytes[index]);
+            }
+            continue;
+        }
+        if rest.starts_with("[[") {
+            if let Some(end) = rest[2..].find("]]") {
+                let target = rest[2..2 + end].trim();
+                if !target.is_empty() {
+                    result.push_str(&format!(
+                        "<span class=\"wiki-link\" title=\"Linked note: {}\">{}</span>",
+                        target, target
+                    ));
+                    index += 2 + end + 2;
+                    continue;
+                }
+            }
+        }
+        result.push_str(&char_at(&original, index));
+        index += char_len(bytes[index]);
+    }
+    *output = result;
+}
+
+fn char_at(text: &str, index: usize) -> String {
+    text[index..]
+        .chars()
+        .next()
+        .map(String::from)
+        .unwrap_or_default()
+}
+
+fn char_len(first_byte: u8) -> usize {
+    match first_byte {
+        0x00..=0x7F => 1,
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        _ => 4,
+    }
+}
+
+
+fn html_escape_inline(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+const KEYWORDS_RUST: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+    "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true",
+    "type", "unsafe", "use", "where", "while",
+];
+const KEYWORDS_JS: &[&str] = &[
+    "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
+    "delete", "do", "else", "export", "extends", "false", "finally", "for", "function", "if",
+    "import", "in", "instanceof", "let", "new", "null", "of", "return", "static", "super",
+    "switch", "this", "throw", "true", "try", "typeof", "undefined", "var", "void", "while",
+    "yield",
+];
+const KEYWORDS_PY: &[&str] = &[
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif",
+    "else", "except", "False", "finally", "for", "from", "global", "if", "import", "in", "is",
+    "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return", "True", "try",
+    "while", "with", "yield",
+];
+const KEYWORDS_SH: &[&str] = &[
+    "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in", "return",
+    "then", "until", "while",
+];
+
+fn keywords_for(language: &str) -> &'static [&'static str] {
+    match language {
+        "rust" | "rs" => KEYWORDS_RUST,
+        "javascript" | "js" | "typescript" | "ts" | "json" => KEYWORDS_JS,
+        "python" | "py" => KEYWORDS_PY,
+        "bash" | "sh" | "shell" | "console" => KEYWORDS_SH,
+        _ => &[],
+    }
+}
+
+fn comment_marker(language: &str) -> &'static str {
+    match language {
+        "python" | "py" | "bash" | "sh" | "shell" | "yaml" | "yml" | "toml" | "ini" | "ruby"
+        | "rb" | "perl" | "r" => "#",
+        "sql" | "lua" | "haskell" | "hs" => "--",
+        _ => "//",
+    }
+}
+
+/// Tokenize one line into (class, text) spans for highlighting.
+fn highlight_line(line: &str, language: &str) -> Vec<(&'static str, String)> {
+    let mut spans = Vec::new();
+    let keywords = keywords_for(language);
+    let comment = comment_marker(language);
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    let mut plain_start = 0;
+    let classify = |word: &str| -> Option<&'static str> {
+        if keywords.contains(&word) {
+            Some("tok-kw")
+        } else if word.parse::<f64>().is_ok() && word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            Some("tok-num")
+        } else {
+            None
+        }
+    };
+    while index < line.len() {
+        let rest = &line[index..];
+        if rest.starts_with(comment) {
+            if plain_start < index {
+                spans.push(("", line[plain_start..index].to_string()));
+            }
+            spans.push(("tok-com", rest.to_string()));
+            return spans;
+        }
+        let quote = rest.as_bytes()[0];
+        if quote == b'"' || quote == b'\'' {
+            let closing = rest[1..]
+                .find(quote as char)
+                .map(|position| index + 1 + position + 1)
+                .unwrap_or(line.len());
+            if plain_start < index {
+                spans.push(("", line[plain_start..index].to_string()));
+            }
+            spans.push(("tok-str", line[index..closing.min(line.len())].to_string()));
+            index = closing;
+            plain_start = index;
+            continue;
+        }
+        if quote.is_ascii_alphabetic() || quote == b'_' {
+            let mut end = index;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            if let Some(class) = classify(&line[index..end]) {
+                if plain_start < index {
+                    spans.push(("", line[plain_start..index].to_string()));
+                }
+                spans.push((class, line[index..end].to_string()));
+                index = end;
+                plain_start = index;
+                continue;
+            }
+            index = end;
+            continue;
+        }
+        if quote.is_ascii_digit() {
+            let mut end = index;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || bytes[end] == b'.'
+                    || bytes[end] == b'_'
+                    || bytes[end] == b'x')
+            {
+                end += 1;
+            }
+            if let Some(class) = classify(&line[index..end]) {
+                if plain_start < index {
+                    spans.push(("", line[plain_start..index].to_string()));
+                }
+                spans.push((class, line[index..end].to_string()));
+                index = end;
+                plain_start = index;
+                continue;
+            }
+            index = end;
+            continue;
+        }
+        index += 1;
+    }
+    if plain_start < line.len() {
+        spans.push(("", line[plain_start..].to_string()));
+    }
+    spans
+}
+
+fn highlighted_block(language: &str, code: &str) -> String {
+    let mut out = String::from("<pre><code");
+    if !language.is_empty() {
+        out.push_str(&format!(" class=\"language-{}\"", html_escape_inline(language)));
+    }
+    out.push('>');
+    for line in code.strip_suffix('\n').unwrap_or(code).split('\n') {
+        for (class, text) in highlight_line(line, language) {
+            if class.is_empty() {
+                out.push_str(&html_escape_inline(&text));
+            } else {
+                out.push_str(&format!(
+                    "<span class=\"{}\">{}</span>",
+                    class,
+                    html_escape_inline(&text)
+                ));
+            }
+        }
+        out.push('\n');
+    }
+    out.push_str("</code></pre>");
+    out
+}
+
+fn highlight_code<'a, I>(events: I) -> impl Iterator<Item = Event<'a>>
+where
+    I: Iterator<Item = Event<'a>>,
+{
+    use pulldown_cmark::CodeBlockKind;
+    let mut out = Vec::new();
+    let mut buffer: Option<(String, String)> = None;
+    for event in events {
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let language = match kind {
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_lowercase(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                buffer = Some((language, String::new()));
+            }
+            Event::Text(text) if buffer.is_some() => {
+                if let Some((_, code)) = buffer.as_mut() {
+                    code.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some((language, code)) = buffer.take() {
+                    out.push(Event::Html(CowStr::from(highlighted_block(
+                        &language,
+                        &code,
+                    ))));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out.into_iter()
 }
 
 fn safe_link(raw: &str) -> bool {
@@ -550,6 +828,29 @@ fn anchor(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wiki_links_render_as_spans_and_escape_html() {
+        let html = markdown_html("see [[Rust tips]] and [[<b>x&y]]");
+        assert!(html.contains(
+            "<span class=\"wiki-link\" title=\"Linked note: Rust tips\">Rust tips</span>"
+        ));
+        assert!(html.contains("&lt;b&gt;x&amp;y"));
+        assert!(!html.contains("[[Rust tips]]"));
+    }
+
+    #[test]
+    fn code_blocks_highlight_and_escape() {
+        let html = markdown_html("```rust\nlet answer = 42; // done\n\"str\"\n```");
+        assert!(html.contains("<pre><code class=\"language-rust\">"));
+        assert!(html.contains("<span class=\"tok-kw\">let</span>"));
+        assert!(html.contains("<span class=\"tok-num\">42</span>"));
+        assert!(html.contains("<span class=\"tok-com\">// done</span>"));
+        assert!(html.contains("<span class=\"tok-str\">&quot;str&quot;</span>"));
+        let evil = markdown_html("```\n<script>alert(1)</script>\n```");
+        assert!(!evil.contains("<script>"));
+        assert!(evil.contains("&lt;script&gt;"));
+    }
 
     #[test]
     fn markdown_formatting_toggles_and_preserves_selection() {
