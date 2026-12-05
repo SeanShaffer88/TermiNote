@@ -2,7 +2,7 @@
 
 All notable changes to TermiNote are recorded here.
 
-## Unreleased
+## 0.9.1 - 2026-12-05
 
 - Fix the first-launch theme prompt: clicking a theme now previews it live
   (the preview-clearing effect no longer treats the prompt as a closed
