@@ -2,7 +2,7 @@
 
 Run these checks with the built Tauri app before calling the rewrite field-verified:
 
-- Launch the installer and portable ZIP; confirm both open the same black/red terminal-style layout.
+- Launch the installer and portable ZIP; confirm both open the same black/green terminal-style layout.
 - Resize, maximize, close, relaunch, and confirm window size, position, and maximized state are restored.
 - Minimize to tray and restore with one left-click; exercise tray Open, New note, and Quit.
 - Edit a note title, tags, Markdown body, and checklist item; confirm automatic saves survive closing and reopening.
