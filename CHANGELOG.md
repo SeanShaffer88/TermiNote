@@ -2,7 +2,7 @@
 
 All notable changes to TermiNote are recorded here.
 
-## Unreleased
+## 0.8.8 - 2026-12-05
 
 - Add a theme system: a Settings theme picker with live preview and a once-only
   first-launch prompt offering the same choice with Skip.
