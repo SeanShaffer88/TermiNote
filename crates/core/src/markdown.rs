@@ -473,14 +473,14 @@ pub fn note_to_html(title: &str, body: &str) -> String {
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <title>{safe_title}</title><style>\
-         body{{background:#0A0A0A;color:#fff;font-family:Consolas,\"Courier New\",monospace;\
+         body{{background:#0A0D0B;color:#C9ECD4;font-family:Consolas,\"Courier New\",monospace;\
          max-width:760px;margin:2em auto;padding:0 1em;line-height:1.6}}\
-         a{{color:#FF5A66}}code{{background:#2A2A2A;color:#FF5A66;padding:0 .3em}}\
-         pre{{background:#1E1E1E;padding:1em;overflow:auto}}pre code{{background:none;padding:0}}\
-         blockquote{{border-left:3px solid #E81123;margin-left:0;padding-left:1em;color:#ddd}}\
-         table{{border-collapse:collapse}}td,th{{border:1px solid #2C2C2C;padding:.3em .7em}}\
-         th{{background:#2A2A2A}}hr{{border:0;border-top:1px solid #4A4A4A}}\
-         .img{{color:#FF5A66}}</style></head><body><h1>{safe_title}</h1>{}</body></html>",
+         a{{color:#3FD98A}}code{{background:#1B241E;color:#4EE494;padding:0 .3em}}\
+         pre{{background:#141B16;padding:1em;overflow:auto}}pre code{{background:none;padding:0}}\
+         blockquote{{border-left:3px solid #01A25E;margin-left:0;padding-left:1em;color:#C9ECD4}}\
+         table{{border-collapse:collapse}}td,th{{border:1px solid #26332B;padding:.3em .7em}}\
+         th{{background:#1B241E}}hr{{border:0;border-top:1px solid #37473C}}\
+         .img{{color:#3FD98A}}</style></head><body><h1>{safe_title}</h1>{}</body></html>",
         markdown_html(body)
     )
 }

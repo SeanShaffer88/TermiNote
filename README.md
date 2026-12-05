@@ -15,7 +15,7 @@ TermiNote is a Windows 11 x64 desktop notes app with a dark terminal-style theme
 - Includes a CLI using the same Rust note core.
 - Keeps notes and settings local. Automatic update checks can be disabled in Settings.
 
-The app uses the existing near-black, scanline, white-text, red-accent theme. Rust handles the UI logic, storage, Markdown, CLI, and Windows lifecycle; no Flutter or Dart source remains.
+The app uses the established near-black, scanline, green-text, green-accent terminal theme. Rust handles the UI logic, storage, Markdown, CLI, and Windows lifecycle; no Flutter or Dart source remains.
 
 ## Install
 

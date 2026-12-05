@@ -2,7 +2,7 @@
 
 - Supported desktop target: Windows 11 x64 only.
 - App logic, UI components, storage, Markdown, CLI, and lifecycle code are Rust. The UI is Dioxus compiled to WebAssembly and hosted by Tauri; CSS is used for presentation. Do not reintroduce Flutter or Dart.
-- Preserve the established near-black scanline theme, white monospace text, and red accent unless the user requests a redesign.
+- Preserve the established near-black scanline theme, green monospace text, and green accent unless the user requests a redesign.
 - Hide scrollbar indicators without disabling list, settings, or editor scrolling.
 - Keep the three-dot menu at the top of the window with only Recycle Bin and Delete All Notes.
 - Apply the text-size setting to all app text, not only note bodies.
