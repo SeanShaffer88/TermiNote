@@ -20,6 +20,7 @@ use std::fs::{File, OpenOptions};
 
 pub mod markdown;
 pub mod cli;
+pub mod search;
 
 const LEGACY_FILE: &str = "notes.json";
 
@@ -69,7 +70,7 @@ pub enum SortMode {
     Manual,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub sort: SortMode,
@@ -81,6 +82,13 @@ pub struct AppSettings {
     pub window_placement: Option<WindowPlacement>,
     pub theme: String,
     pub theme_prompt_seen: bool,
+    pub trash_retention_days: u32,
+    pub auto_backup_days: u32,
+    pub auto_backup_keep: u32,
+    pub last_auto_backup: i64,
+    pub last_seen_version: String,
+    pub templates: Vec<NoteTemplate>,
+    pub custom_themes: Vec<CustomTheme>,
 }
 
 impl Default for AppSettings {
@@ -94,8 +102,27 @@ impl Default for AppSettings {
             window_placement: None,
             theme: "terminal-green".into(),
             theme_prompt_seen: false,
+            trash_retention_days: 0,
+            auto_backup_days: 0,
+            auto_backup_keep: 5,
+            last_auto_backup: 0,
+            last_seen_version: String::new(),
+            templates: Vec::new(),
+            custom_themes: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NoteTemplate {
+    pub name: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CustomTheme {
+    pub name: String,
+    pub vars: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -140,7 +167,7 @@ impl AppSettings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlacement {
     pub left: i32,
     pub top: i32,
@@ -476,6 +503,26 @@ impl NoteStore {
                     deleted += 1;
                 }
                 Err(error) => return Err(error),
+            }
+        }
+        Ok(deleted)
+    }
+
+    pub fn purge_expired_trash(&mut self, retention_days: u32) -> io::Result<usize> {
+        if retention_days == 0 {
+            return Ok(0);
+        }
+        let now = now_seconds();
+        let expired: Vec<u64> = self
+            .trash
+            .iter()
+            .filter(|note| now - note.modified >= retention_days as i64 * 86_400)
+            .map(|note| note.id)
+            .collect();
+        let mut deleted = 0;
+        for id in expired {
+            if self.delete_forever(id)? {
+                deleted += 1;
             }
         }
         Ok(deleted)
@@ -1001,6 +1048,117 @@ pub fn normalize_tag(value: &str) -> String {
     value.trim().to_lowercase().chars().take(40).collect::<String>().trim().to_string()
 }
 
+/// Extract unique `[[wiki link]]` targets from a note body, in first-seen order.
+pub fn wiki_links(body: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut links = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find("[[") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("]]") else {
+            break;
+        };
+        let target = after[..end].trim();
+        if !target.is_empty() && seen.insert(target.to_string()) {
+            links.push(target.to_string());
+        }
+        rest = &after[end + 2..];
+    }
+    links
+}
+
+/// Notes whose body links to `title` with a `[[wiki link]]`.
+pub fn backlinks<'a>(notes: &'a [Note], title: &str) -> Vec<&'a Note> {
+    let target = title.trim();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    notes
+        .iter()
+        .filter(|note| {
+            wiki_links(&note.body)
+                .iter()
+                .any(|link| link.eq_ignore_ascii_case(target))
+        })
+        .collect()
+}
+
+/// Whether a scheduled automatic backup is due. `days == 0` disables it.
+pub fn due_for_backup(last: i64, now: i64, days: u32) -> bool {
+    if days == 0 {
+        return false;
+    }
+    if last <= 0 {
+        return true;
+    }
+    now - last >= days as i64 * 86_400
+}
+
+/// Delete the oldest entries in `dir` until at most `keep` remain.
+/// Returns the number of removed entries.
+pub fn prune_backups(dir: &Path, keep: usize) -> io::Result<usize> {
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        entries.push((modified, path));
+    }
+    if entries.len() <= keep {
+        return Ok(0);
+    }
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let excess = entries.len() - keep;
+    let mut removed = 0;
+    for (_, path) in entries.into_iter().take(excess) {
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+const CHANGELOG_TEXT: &str = include_str!("../../../CHANGELOG.md");
+
+/// The changelog section for a version, without its heading.
+pub fn changelog_for_version(changelog: &str, version: &str) -> Option<String> {
+    let needle = format!("## {version}");
+    let mut section = String::new();
+    let mut inside = false;
+    for line in changelog.lines() {
+        if line.starts_with("## ") {
+            if inside {
+                break;
+            }
+            inside = line.starts_with(&needle);
+            continue;
+        }
+        if inside {
+            if !section.is_empty() {
+                section.push('\n');
+            }
+            section.push_str(line);
+        }
+    }
+    let trimmed = section.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// The changelog section for this build's version.
+pub fn whats_new() -> Option<String> {
+    changelog_for_version(CHANGELOG_TEXT, env!("CARGO_PKG_VERSION"))
+}
+
 pub fn normalize_tags<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut seen = HashSet::new();
     values
@@ -1312,7 +1470,7 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-fn now_seconds() -> i64 {
+pub fn now_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1572,5 +1730,117 @@ mod tests {
             .unwrap();
         assert!(store.remove_recovery_draft_if_matches(&latest_save).unwrap());
         assert!(load_recovery_drafts(temp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn trash_auto_purge_removes_only_expired_notes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = NoteStore::open(temp.path()).unwrap();
+        let fresh = store.add("Fresh", "body", &[]).unwrap();
+        let stale = store.add("Stale", "body", &[]).unwrap();
+        assert!(store.move_to_trash(fresh.id).unwrap());
+        assert!(store.move_to_trash(stale.id).unwrap());
+        let stale_id = store.trash.iter().find(|note| note.title == "Stale").unwrap().id;
+        let index = store.trash.iter().position(|note| note.id == stale_id).unwrap();
+        store.trash[index].modified -= 40 * 86_400;
+
+        assert_eq!(store.purge_expired_trash(0).unwrap(), 0);
+        assert_eq!(store.purge_expired_trash(30).unwrap(), 1);
+        assert!(store.trash.iter().any(|note| note.id == fresh.id));
+        assert!(!store.trash.iter().any(|note| note.id == stale_id));
+        let trash_dir = temp.path().join("notes").join("trash");
+        assert_eq!(std::fs::read_dir(&trash_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn wiki_links_and_backlinks_round_trip() {
+        let source = "see [[Rust tips]] and [[rust tips]] and [[Real one]]\nnot [[ unclosed";
+        assert_eq!(
+            wiki_links(source),
+            vec!["Rust tips".to_string(), "rust tips".to_string(), "Real one".to_string()]
+        );
+        let target = crate::Note { title: "Rust Tips".into(), body: "the target".into(), ..Default::default() };
+        let linker = crate::Note { title: "Log".into(), body: source.into(), ..Default::default() };
+        let other = crate::Note { title: "Other".into(), body: "plain".into(), ..Default::default() };
+        let notes = vec![target, linker, other];
+        let links = backlinks(&notes, "rust tips");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].title, "Log");
+        assert!(backlinks(&notes, "missing").is_empty());
+    }
+
+    #[test]
+    fn backup_is_due_per_interval_and_never_when_disabled() {
+        let now = 1_800_000_000;
+        assert!(!due_for_backup(now - 3600, now, 0));
+        assert!(due_for_backup(0, now, 1));
+        assert!(!due_for_backup(now - 3600, now, 1));
+        assert!(due_for_backup(now - 2 * 86_400, now, 1));
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_backups() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for (name, age) in [("old.txt", 300), ("mid.txt", 200), ("new.txt", 100), ("skip-dir", 0)] {
+            let path = dir.join(name);
+            if age == 0 {
+                std::fs::create_dir(&path).unwrap();
+            } else {
+                std::fs::write(&path, name).unwrap();
+                let modified = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+                let file = std::fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(modified).unwrap();
+            }
+        }
+        assert_eq!(prune_backups(dir, 2).unwrap(), 1);
+        assert!(dir.join("new.txt").exists());
+        assert!(dir.join("mid.txt").exists());
+        assert!(!dir.join("old.txt").exists());
+        assert!(dir.join("skip-dir").exists());
+    }
+
+    #[test]
+    fn changelog_section_is_extracted_for_the_current_version() {
+        let changelog = "# Changelog\n\n## 0.9.0 - 2026-12-06\n\n- Feature A\n- Feature B\n\n## 0.8.7 - 2026-12-05\n\n- Older\n";
+        assert_eq!(
+            changelog_for_version(changelog, "0.9.0").as_deref(),
+            Some("- Feature A\n- Feature B")
+        );
+        assert_eq!(changelog_for_version(changelog, "0.1.0"), None);
+        assert_eq!(changelog_for_version(changelog, "Unreleased"), None);
+    }
+
+    #[test]
+    fn new_settings_fields_round_trip_and_default_for_old_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = AppSettings::default();
+        settings.trash_retention_days = 30;
+        settings.auto_backup_days = 7;
+        settings.templates = vec![NoteTemplate {
+            name: "Daily log".into(),
+            body: "## Done\n".into(),
+        }];
+        settings.custom_themes = vec![CustomTheme {
+            name: "Paper".into(),
+            vars: [("--bg".to_string(), "#fafafa".to_string())].into_iter().collect(),
+        }];
+        settings.last_seen_version = "0.9.0".into();
+        settings.save(temp.path()).unwrap();
+
+        let loaded = AppSettings::load(temp.path()).unwrap();
+        assert_eq!(loaded, settings);
+
+        std::fs::write(
+            temp.path().join("settings.json"),
+            r#"{"sort":"modifiedDesc","textSize":16.0}"#,
+        )
+        .unwrap();
+        let legacy = AppSettings::load(temp.path()).unwrap();
+        assert_eq!(legacy.trash_retention_days, 0);
+        assert_eq!(legacy.auto_backup_keep, 5);
+        assert!(legacy.templates.is_empty());
+        assert!(legacy.custom_themes.is_empty());
+        assert_eq!(legacy.theme, "terminal-green");
     }
 }

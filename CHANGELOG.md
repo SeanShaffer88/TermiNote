@@ -2,6 +2,37 @@
 
 All notable changes to TermiNote are recorded here.
 
+## 0.9.0 - 2026-12-05
+
+- Fix silent failures when a native command returns an error: invoke rejections
+  are now caught and shown in the status bar (for example when creating or
+  saving a note), instead of dying quietly and freezing further actions.
+- Reduce the native quit fallback from 8 seconds to 3 seconds so a stuck
+  interface cannot delay exit.
+- Add structured search operators: `tag:`, `title:`, `is:pinned`, `is:tagged`,
+  and quoted exact phrases, with relevance-ranked results (title hits above tag
+  and body hits, pinned notes boosted).
+- Add a command palette on Ctrl+K for jumping to notes and running actions.
+- Add note templates: define reusable Markdown starters in Settings; the Add
+  note action offers them when any exist.
+- Add wiki links: `[[note title]]` renders in preview and exports, and expanded
+  notes show a Linked-from backlinks panel.
+- Add per-note actions: export the open note as HTML to a file path, and print
+  it (or save it as PDF from the print dialog).
+- Add code syntax highlighting for fenced blocks (Rust, JavaScript/TypeScript,
+  Python, shell, JSON) using theme variables; Markdown tables already render.
+- Add a Trash auto-purge setting (off by default): trashed notes older than the
+  configured number of days are removed at startup.
+- Add scheduled automatic backups (off by default): at startup, back up the
+  data folder to `backups/auto` every N days, keeping the last N backups.
+- Add a What's New dialog: after an update, the matching CHANGELOG section is
+  shown once per version.
+- Add a keyboard-shortcuts reference in the three-dot menu.
+- Add custom theme import/export as JSON files, applied as inline variable
+  overrides with the 16 shared theme properties.
+- Add a global quick-capture hotkey (Ctrl+Alt+N): creates a Quick capture note
+  from anywhere and restores the window.
+
 ## 0.8.8 - 2026-12-05
 
 - Add a theme system: a Settings theme picker with live preview and a once-only
