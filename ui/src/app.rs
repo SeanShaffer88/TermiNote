@@ -1231,7 +1231,11 @@ pub fn App() -> Element {
     });
 
     use_effect(move || {
-        if !*show_settings.read() && preview_theme.read().is_some() {
+        let prompt_open = *settings_loaded.read()
+            && !settings.read().theme_prompt_seen
+            && !*show_settings.read()
+            && recovery_note.read().is_none();
+        if !*show_settings.read() && !prompt_open && preview_theme.read().is_some() {
             preview_theme.set(None);
         }
     });
@@ -1486,7 +1490,7 @@ pub fn App() -> Element {
                 }
             }
 
-            if !*show_settings.read() && !*show_trash.read() {
+            if !*show_settings.read() && !*show_trash.read() && active_note.read().is_none() {
               div { class: "command-row",
                 button {
                     class: "command",
