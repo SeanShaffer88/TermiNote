@@ -2,11 +2,42 @@
 
 Write and organize notes on Windows 11. Notes stay on your computer.
 
+**On this page:** [Start here](#start-here) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
+
+## Start here
+
 Choose the Windows x64 installer or portable ZIP. Create a note, add a tag, or search notes.
 
 [Downloads](https://github.com/SeanShaffer88/TermiNote/releases)
 
 TermiNote is a Windows 11 x64 desktop notes app with a dark terminal-style theme. The app and shared note logic are written in Rust, with a Rust-authored Dioxus interface hosted by Tauri.
+
+## Install
+
+Use Windows 11 x64. Download either asset from the [latest release](https://github.com/SeanShaffer88/TermiNote/releases/latest):
+
+- `TermiNote-Setup-x64.exe` - per-user installer.
+- `TermiNote-Portable-x64.zip` - unzip and run `TermiNote.exe`; `portable.txt` keeps data beside the program.
+
+The installer is currently unsigned, so Windows SmartScreen may ask for confirmation.
+
+## Screenshots
+
+![TermiNote note list](screenshots/list.png)
+
+<details>
+<summary>More screenshots</summary>
+
+![TermiNote: editor](screenshots/editor.png)
+
+![TermiNote: settings](screenshots/settings.png)
+
+</details>
+
+## Help and reference
+
+<details>
+<summary>Usage and troubleshooting</summary>
 
 ## What it does
 
@@ -32,15 +63,6 @@ TermiNote is a Windows 11 x64 desktop notes app with a dark terminal-style theme
 
 The app uses the established near-black, scanline, green-text, green-accent terminal theme as its default. Fourteen built-in themes (including Minimalist, Catppuccin, Nord, Tokyo Night, Dracula, Gruvbox Dark, Everforest, Rose Pine, Kanagawa, Monokai, Solarized Dark/Light, and OLED Black) can be picked in Settings with live preview, and a once-only first-launch prompt offers the same choice; custom themes can be shared as JSON files. Rust handles the UI logic, storage, Markdown, CLI, and Windows lifecycle; no Flutter or Dart source remains.
 
-## Install
-
-Use Windows 11 x64. Download either asset from the [latest release](https://github.com/SeanShaffer88/TermiNote/releases/latest):
-
-- `TermiNote-Setup-x64.exe` - per-user installer.
-- `TermiNote-Portable-x64.zip` - unzip and run `TermiNote.exe`; `portable.txt` keeps data beside the program.
-
-The installer is currently unsigned, so Windows SmartScreen may ask for confirmation.
-
 ## Data and compatibility
 
 - Normal data folder: `%LOCALAPPDATA%\TermiNote`.
@@ -49,6 +71,11 @@ The installer is currently unsigned, so Windows SmartScreen may ask for confirma
 - Notes are individual `.md` files; Trash and recovery drafts remain in the same data folder.
 - Existing `notes.json` data and the previous `settings.json` shape are read and migrated. JSON remains available for import/export.
 - Uninstalling the app does not remove notes.
+
+</details>
+
+<details>
+<summary>Build, tests and automation</summary>
 
 ## Build and test
 
@@ -107,3 +134,5 @@ change its notes; give local AI access only to a notebook you intend to share.
 - `.github/workflows` - Linux/core and Windows x64 CI plus tagged releases.
 
 TermiNote is licensed under MIT. See [LICENSE](LICENSE).
+
+</details>
