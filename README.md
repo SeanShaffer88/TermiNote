@@ -1,5 +1,11 @@
 # TermiNote
 
+Write and organize notes on Windows 11. Notes stay on your computer.
+
+Choose the Windows x64 installer or portable ZIP. Create a note, add a tag, or search notes.
+
+[Downloads](https://github.com/SeanShaffer88/TermiNote/releases)
+
 TermiNote is a Windows 11 x64 desktop notes app with a dark terminal-style theme. The app and shared note logic are written in Rust, with a Rust-authored Dioxus interface hosted by Tauri.
 
 ## What it does
