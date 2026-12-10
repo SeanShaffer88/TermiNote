@@ -23,16 +23,9 @@ The installer is currently unsigned, so Windows SmartScreen may ask for confirma
 
 ## Screenshots
 
-![TermiNote note list](screenshots/list.png)
+![Theme picker in TermiNote, with Terminal Green selected](docs/screenshots/terminote-0.9.1-theme-picker.png)
 
-<details>
-<summary>More screenshots</summary>
-
-![TermiNote: editor](screenshots/editor.png)
-
-![TermiNote: settings](screenshots/settings.png)
-
-</details>
+Captured from TermiNote 0.9.1 on Windows. This is the first-launch theme picker, with no personal notes open.
 
 ## Help and reference
 
